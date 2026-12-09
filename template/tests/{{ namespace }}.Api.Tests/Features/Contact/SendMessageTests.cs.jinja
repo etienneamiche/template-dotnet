@@ -1,0 +1,70 @@
+using System.Net;
+using System.Text.Json;
+using {{ namespace }}.Api.Features.Contact.SendMessage;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Shouldly;
+
+namespace {{ namespace }}.Api.Tests.Features.Contact;
+
+public sealed class SendMessageTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+{
+    private const string Route = "/api/contact/messages";
+    private readonly HttpClient _client = factory.CreateClient();
+
+    private static object Message(string message = "Une idée pour la prochaine version.") => new
+    {
+        name = "Ada Lovelace",
+        email = "ada@example.com",
+        subject = "Idea",
+        message,
+        consent = true,
+    };
+
+    [Fact]
+    public async Task Send_WhenValid_ReturnsTheReceipt()
+    {
+        var response = await _client.PostAsJsonAsync(Route, Message(), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var receipt = await response.Content.ReadFromJsonAsync<SendMessageResponse>(TestContext.Current.CancellationToken);
+        receipt.ShouldNotBeNull();
+        receipt.Id.ShouldNotBe(Guid.Empty);
+    }
+
+    [Fact]
+    public async Task Send_WhenInvalid_Returns400WithTheErrorsByField()
+    {
+        var invalid = new { name = "A", email = "not-an-email", subject = "Question", message = "Court", consent = false };
+
+        var response = await _client.PostAsJsonAsync(Route, invalid, TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        var errors = problem.GetProperty("errors");
+        foreach (var field in new[] { "Name", "Email", "Message", "Consent" })
+        {
+            errors.TryGetProperty(field, out _).ShouldBeTrue($"{field} absent de {errors}");
+        }
+    }
+
+    [Fact]
+    public async Task Send_WhenTheMessageHasALink_Returns422()
+    {
+        var response = await _client.PostAsJsonAsync(Route, Message("Voir https://example.com pour le détail."), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.UnprocessableEntity);
+        response.Content.Headers.ContentType?.MediaType.ShouldBe("application/problem+json");
+    }
+
+    [Fact]
+    public async Task OpenApi_DescribesEveryStatusOfTheRoute()
+    {
+        var document = await _client.GetFromJsonAsync<JsonElement>("/openapi/v1.json", TestContext.Current.CancellationToken);
+
+        var responses = document.GetProperty("paths").GetProperty(Route).GetProperty("post").GetProperty("responses");
+        foreach (var status in new[] { "200", "400", "422" })
+        {
+            responses.TryGetProperty(status, out _).ShouldBeTrue($"{status} absent de {responses}");
+        }
+    }
+}

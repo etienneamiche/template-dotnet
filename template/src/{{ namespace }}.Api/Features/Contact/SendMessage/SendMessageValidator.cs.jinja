@@ -1,0 +1,27 @@
+using FluentValidation;
+
+namespace {{ namespace }}.Api.Features.Contact.SendMessage;
+
+/// <summary>The shape of a contact message; the same rules as the contact form of the front.</summary>
+internal sealed class SendMessageValidator : AbstractValidator<SendMessageRequest>
+{
+    public SendMessageValidator()
+    {
+        RuleFor(request => request.Name)
+            .Must(name => name?.Trim().Length >= 2)
+            .WithMessage("Saisissez au moins 2 caractères.");
+        RuleFor(request => request.Email)
+            .NotEmpty()
+            .EmailAddress()
+            .WithMessage("Saisissez une adresse e-mail valide.");
+        RuleFor(request => request.Subject)
+            .IsInEnum()
+            .WithMessage("Choisissez un sujet.");
+        RuleFor(request => request.Message)
+            .Must(message => message?.Trim().Length >= 10)
+            .WithMessage("Écrivez au moins 10 caractères.");
+        RuleFor(request => request.Consent)
+            .Equal(true)
+            .WithMessage("Acceptez pour continuer.");
+    }
+}
