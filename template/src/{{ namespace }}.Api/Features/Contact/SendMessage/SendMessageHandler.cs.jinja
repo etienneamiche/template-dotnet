@@ -1,0 +1,22 @@
+using MarbleStudio.Hosting.Results;
+
+namespace {{ namespace }}.Api.Features.Contact.SendMessage;
+
+/// <summary>Accepts a contact message. The request is already valid: only the business rules are checked here.</summary>
+public static class SendMessageHandler
+{
+    private static readonly string[] LinkMarkers = ["http://", "https://", "www."];
+
+    public static ServiceResult<SendMessageResponse> Handle(SendMessageRequest request, TimeProvider time)
+    {
+        // A planned case is a result, not an exception: the route turns it into a 422.
+        if (LinkMarkers.Any(marker => request.Message.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+        {
+            return ServiceError.Rule("Les liens ne sont pas acceptés dans un message.");
+        }
+
+        // A real app stores or forwards the message here.
+        var now = time.GetUtcNow();
+        return new SendMessageResponse(Guid.CreateVersion7(now), now);
+    }
+}

@@ -1,0 +1,51 @@
+# Template Copier du back .NET. Voir README.md.
+_min_copier_version: "9.4"
+_subdirectory: template
+_answers_file: .copier-answers.dotnet.yml
+_templates_suffix: .jinja
+
+# Fichiers que l'app modifie toujours : créés une fois, jamais écrasés par une mise à jour. La
+# fonctionnalité d'exemple n'y est pas : une mise à jour fusionne ses changements, et respecte sa
+# suppression comme celle de tout fichier du template.
+_skip_if_exists:
+  - src/*.Api/Program.cs
+  - src/*.Api/appsettings*.json
+
+project_name:
+  type: str
+  help: Nom de l'app (en général, le nom du dépôt)
+  default: "{{ _copier_conf.dst_path | realpath | dirname | basename }}"
+  validator: >-
+    {% if not (project_name | regex_search('^[a-z][a-z0-9-]*$')) %}En minuscules, chiffres et tirets.{% endif %}
+
+port:
+  type: int
+  help: Port de l'API en local
+  default: 5080
+  validator: "{% if port < 1024 or port > 65535 %}Un port entre 1024 et 65535.{% endif %}"
+
+# Préfixe des projets et des espaces de noms, déduit du nom : facture-pro → FacturePro.
+namespace:
+  type: str
+  default: "{{ project_name.split('-') | map('capitalize') | join }}"
+  when: false
+
+# Questions cachées : les briques se parlent par elles (cadrage §3). new-project.ps1 les passe
+# par --data ; seules les valeurs ci-dessous sont implémentées pour l'instant.
+has_frontend:
+  type: bool
+  default: false
+  when: false
+  validator: "{% if has_frontend %}Le back relié à un front arrive à l'étape OpenAPI de la phase 6.{% endif %}"
+
+postgres:
+  type: bool
+  default: false
+  when: false
+  validator: "{% if postgres %}Seul postgres: false est implémenté (la base arrive à l'étape postgres de la phase 6).{% endif %}"
+
+auth:
+  type: str
+  default: none
+  when: false
+  validator: "{% if auth != 'none' %}Seul auth: none est implémenté.{% endif %}"

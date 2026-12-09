@@ -1,0 +1,38 @@
+# Requests of the SendMessage feature, to run from the editor while the API is running.
+@host = http://localhost:{{ port }}
+
+### Accepted: 200 with the receipt
+POST {% raw %}{{host}}{% endraw %}/api/contact/messages
+Content-Type: application/json
+
+{
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "subject": "Idea",
+  "message": "Une idée pour la prochaine version.",
+  "consent": true
+}
+
+### Invalid: 400 with the errors by field
+POST {% raw %}{{host}}{% endraw %}/api/contact/messages
+Content-Type: application/json
+
+{
+  "name": "A",
+  "email": "not-an-email",
+  "subject": "Question",
+  "message": "Court",
+  "consent": false
+}
+
+### Business rule: 422, links are refused
+POST {% raw %}{{host}}{% endraw %}/api/contact/messages
+Content-Type: application/json
+
+{
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "subject": "Bug",
+  "message": "Voir https://example.com pour le détail.",
+  "consent": true
+}

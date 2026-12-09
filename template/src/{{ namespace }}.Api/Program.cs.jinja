@@ -1,0 +1,15 @@
+using {{ namespace }}.Api.Features.Contact.SendMessage;
+using MarbleStudio.Hosting;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.AddMarbleStudioDefaults();
+builder.Services.AddSingleton(TimeProvider.System);
+
+var app = builder.Build();
+app.UseMarbleStudioDefaults();
+
+// Every route of the app lives in this group: its requests are validated by FluentValidation.
+var api = app.MapGroup("/api").WithFluentValidation();
+api.MapSendMessage();
+
+app.Run();
