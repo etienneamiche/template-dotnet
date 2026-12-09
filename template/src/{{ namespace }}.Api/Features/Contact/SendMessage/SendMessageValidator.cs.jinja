@@ -2,24 +2,32 @@ using FluentValidation;
 
 namespace {{ namespace }}.Api.Features.Contact.SendMessage;
 
-/// <summary>The shape of a contact message; the same rules as the contact form of the front.</summary>
+/// <summary>
+/// The shape of a contact message: the rules of the contact form of the front, plus upper bounds, so that no
+/// entry of any size reaches the handler.
+/// </summary>
 internal sealed class SendMessageValidator : AbstractValidator<SendMessageRequest>
 {
     public SendMessageValidator()
     {
         RuleFor(request => request.Name)
             .Must(name => name?.Trim().Length >= 2)
-            .WithMessage("Saisissez au moins 2 caractères.");
+            .WithMessage("Saisissez au moins 2 caractères.")
+            .MaximumLength(100)
+            .WithMessage("Saisissez au plus 100 caractères.");
         RuleFor(request => request.Email)
-            .NotEmpty()
             .EmailAddress()
-            .WithMessage("Saisissez une adresse e-mail valide.");
+            .WithMessage("Saisissez une adresse e-mail valide.")
+            .MaximumLength(254)
+            .WithMessage("Saisissez au plus 254 caractères.");
         RuleFor(request => request.Subject)
             .IsInEnum()
             .WithMessage("Choisissez un sujet.");
         RuleFor(request => request.Message)
             .Must(message => message?.Trim().Length >= 10)
-            .WithMessage("Écrivez au moins 10 caractères.");
+            .WithMessage("Écrivez au moins 10 caractères.")
+            .MaximumLength(5000)
+            .WithMessage("Écrivez au plus 5 000 caractères.");
         RuleFor(request => request.Consent)
             .Equal(true)
             .WithMessage("Acceptez pour continuer.");

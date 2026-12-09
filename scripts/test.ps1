@@ -5,9 +5,11 @@
 .DESCRIPTION
   copier copy into a temporary folder (with the uncommitted changes of this repository), then build,
   dotnet format, tests, and a real run of the API in the Local environment: /healthz, the OpenAPI
-  document and Scalar must answer. Then checks that the architecture test refuses a feature that
-  uses another one, and that each value of a hidden question that is not implemented yet is
-  refused. The dotnet module of the harness gives the generated project its analyzer config.
+  document and Scalar must answer. Then checks that the architecture test refuses an action that
+  uses another one and a type outside of a Subject/Action folder, and accepts names that share a
+  prefix; that an update of the template does not bring back the example feature the app removed;
+  and that each value of a hidden question that is not implemented yet, and a port out of range,
+  are refused. The dotnet module of the harness gives the generated project its analyzer config.
   MarbleStudio.Hosting comes from nuget.org, at the version the template declares.
 
 .EXAMPLE
@@ -88,27 +90,39 @@ try {
     Write-Host '  run' -ForegroundColor Cyan
     Test-Run -Api 'src/DemoCheck.Api' -Port $port -Paths '/openapi/v1.json', '/scalar/'
 
-    # The architecture test must refuse a feature that uses the inside of another one.
-    $leak = 'src/DemoCheck.Api/Features/Leak/UseContact/UseContactHandler.cs'
-    New-Item -ItemType Directory -Force (Split-Path $leak) | Out-Null
-    Set-Content -LiteralPath $leak -Value @'
-using DemoCheck.Api.Features.Contact.SendMessage;
-
-namespace DemoCheck.Api.Features.Leak.UseContact;
-
-public static class UseContactHandler
-{
-    public static ContactSubject Handle() => ContactSubject.Idea;
-}
-'@
-    try {
-      Write-Host '  architecture test refuses a dependency between features' -ForegroundColor Cyan
-      $output = dotnet test --solution DemoCheck.slnx 2>&1 | Out-String
-      if ($LASTEXITCODE -eq 0 -or $output -notmatch 'Feature_WhenAnyOtherFeature_DoesNotDependOnIt') {
-        throw "the architecture test did not refuse Features/Leak: $output"
+    # The architecture test refuses an action that uses another one, even of the same subject, and
+    # accepts subjects and actions whose names share a prefix (Contact and ContactAdmin).
+    $cases = @(
+      @{ Name = 'refuses an action that uses a sibling action'; Refused = $true; Files = @{
+          'Contact/ListMessages/ListMessagesHandler.cs' = "using DemoCheck.Api.Features.Contact.SendMessage;`n`nnamespace DemoCheck.Api.Features.Contact.ListMessages;`n`npublic static class ListMessagesHandler`n{`n    public static ContactSubject Handle() => ContactSubject.Idea;`n}"
+        } }
+      @{ Name = 'refuses a type outside of a Subject/Action folder'; Refused = $true; Files = @{
+          'Contact/ContactHelper.cs' = "namespace DemoCheck.Api.Features.Contact;`n`npublic static class ContactHelper`n{`n    public static int Value() => 1;`n}"
+        } }
+      @{ Name = 'accepts names that share a prefix'; Refused = $false; Files = @{
+          'ContactAdmin/Archive/ArchiveHandler.cs' = "namespace DemoCheck.Api.Features.ContactAdmin.Archive;`n`npublic static class ArchiveHandler`n{`n    public static ArchiveResponse Handle() => new(1);`n}`n`npublic sealed record ArchiveResponse(int Count);"
+          'Contact/SendMessageAll/SendMessageAllHandler.cs' = "namespace DemoCheck.Api.Features.Contact.SendMessageAll;`n`npublic static class SendMessageAllHandler`n{`n    public static SendMessageAllResponse Handle() => new(1);`n}`n`npublic sealed record SendMessageAllResponse(int Count);"
+        } }
+    )
+    foreach ($case in $cases) {
+      Write-Host "  architecture test $($case.Name)" -ForegroundColor Cyan
+      $written = foreach ($file in $case.Files.Keys) {
+        $path = Join-Path 'src/DemoCheck.Api/Features' $file
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+        Set-Content -LiteralPath $path -Value $case.Files[$file]
+        $path
       }
-    } finally {
-      Remove-Item -Recurse -Force 'src/DemoCheck.Api/Features/Leak'
+      try {
+        $output = dotnet test --solution DemoCheck.slnx 2>&1 | Out-String
+        $ok = if ($case.Refused) { $LASTEXITCODE -ne 0 -and $output -match 'ArchitectureTests' } else { $LASTEXITCODE -eq 0 }
+        if (-not $ok) {
+          throw "architecture test: expected refused=$($case.Refused): $output"
+        }
+      } finally {
+        $written | ForEach-Object { Remove-Item -LiteralPath $_ }
+        Get-ChildItem 'src/DemoCheck.Api/Features' -Directory -Recurse | Sort-Object { $_.FullName.Length } -Descending |
+          Where-Object { -not (Get-ChildItem $_.FullName -Force) } | Remove-Item
+      }
     }
   } finally {
     Pop-Location
@@ -119,14 +133,68 @@ public static class UseContactHandler
   $failed += 'demo-check'
 }
 
-# Each value the template does not implement yet is refused, instead of a half-generated project.
+# An update of the template keeps what the app did: the example feature, once replaced by the app's
+# own feature, does not come back. The template is committed as is (uncommitted changes included) in
+# a temporary clone, as two versions, to update from the first to the second.
+Write-Host '== update' -ForegroundColor Yellow
+try {
+  $clone = Join-Path $root 'template-clone'
+  $app = Join-Path $root 'demo-update'
+  foreach ($dir in $clone, $app) { if (Test-Path $dir) { Remove-Item -Recurse -Force $dir } }
+  $git = @('-c', 'user.name=check', '-c', 'user.email=check@example.invalid', '-c', 'core.hooksPath=', '-c', 'core.autocrlf=false')
+  Invoke-Step 'template versions' {
+    git clone --quiet $template $clone
+    Remove-Item -Recurse -Force (Join-Path $clone 'template')
+    Copy-Item -Recurse (Join-Path $template 'template') (Join-Path $clone 'template')
+    Copy-Item (Join-Path $template 'copier.yml') (Join-Path $clone 'copier.yml')
+    git -C $clone add -- copier.yml template
+    git -C $clone @git commit --quiet --allow-empty -m 'check: first version'
+    git -C $clone tag v0.0.1
+    # The second version changes the example, as a real evolution of the template would.
+    Get-ChildItem (Join-Path $clone 'template') -Recurse -File -Filter 'SendMessage*.cs.jinja' |
+      ForEach-Object { Add-Content -LiteralPath $_.FullName -Value "`n// Changed by the second version." }
+    git -C $clone @git commit --quiet --all -m 'check: second version'
+    git -C $clone tag v0.0.2
+  }
+  New-Item -ItemType Directory -Force (Join-Path $app '.harness/modules/dotnet') | Out-Null
+  Copy-Item -LiteralPath $module (Join-Path $app '.harness/modules/dotnet/analyzers.globalconfig')
+  Invoke-Step 'git init' { git init --quiet $app }
+  Invoke-Step 'copier copy v0.0.1' {
+    copier copy --quiet --defaults --vcs-ref v0.0.1 --data 'project_name=demo-update' $clone (Join-Path $app 'backend')
+  }
+  Push-Location (Join-Path $app 'backend')
+  try {
+    # The app replaces the example by its own feature.
+    Remove-Item -Recurse -Force 'src/DemoUpdate.Api/Features/Contact', 'tests/DemoUpdate.Api.Tests/Features/Contact'
+    $program = 'src/DemoUpdate.Api/Program.cs'
+    (Get-Content -LiteralPath $program) | Where-Object { $_ -notmatch 'SendMessage' } | Set-Content -LiteralPath $program
+    New-Item -ItemType Directory -Force 'src/DemoUpdate.Api/Features/Notes/AddNote' | Out-Null
+    Set-Content -LiteralPath 'src/DemoUpdate.Api/Features/Notes/AddNote/AddNoteHandler.cs' -Value "namespace DemoUpdate.Api.Features.Notes.AddNote;`n`npublic static class AddNoteHandler`n{`n    public static int Handle() => 1;`n}"
+    Invoke-Step 'commit the app' { git -C $app -c core.autocrlf=false add -- .harness backend ; git -C $app @git commit --quiet -m 'app' }
+    Invoke-Step 'copier update v0.0.2' {
+      copier update --quiet --defaults --vcs-ref v0.0.2 --answers-file .copier-answers.dotnet.yml
+    }
+    if (Test-Path 'src/DemoUpdate.Api/Features/Contact') { throw 'the update brought the example feature back' }
+    if (Test-Path 'tests/DemoUpdate.Api.Tests/Features/Contact') { throw 'the update brought the example tests back' }
+    if (-not (Select-String -LiteralPath '.copier-answers.dotnet.yml' -Pattern '_commit: v0.0.2' -Quiet)) { throw 'the update did not reach v0.0.2' }
+    Invoke-Step 'build' { dotnet build DemoUpdate.slnx --nologo --verbosity quiet }
+    Invoke-Step 'test' { dotnet test --solution DemoUpdate.slnx --no-build }
+  } finally {
+    Pop-Location
+  }
+  Write-Host '  ok' -ForegroundColor Green
+} catch {
+  Write-Host "  $_" -ForegroundColor Red
+  $failed += 'update'
+}
+# Each value the template does not implement yet is refused, instead of a half-generated project; so is\n# a port out of range.
 Write-Host '== refused values' -ForegroundColor Yellow
-foreach ($value in 'has_frontend=true', 'postgres=true', 'auth=oidc') {
+foreach ($value in 'has_frontend=true', 'postgres=true', 'auth=oidc', 'port=80') {
   $target = Join-Path $root 'refused'
   if (Test-Path $target) { Remove-Item -Recurse -Force $target }
   $output = copier copy --quiet --defaults --vcs-ref HEAD --data $value $template $target 2>&1 | Out-String
   # Refused by its validator, not by another failure: the messages say what is not implemented.
-  if ($LASTEXITCODE -ne 0 -and $output -match 'Seul (postgres|auth)|front arrive') {
+  if ($LASTEXITCODE -ne 0 -and $output -match 'Seul (postgres|auth)|front arrive|entre 1024 et 65535') {
     Write-Host "  $value refused" -ForegroundColor Cyan
   } else {
     Write-Host "  $value was not refused by its validator: $output" -ForegroundColor Red

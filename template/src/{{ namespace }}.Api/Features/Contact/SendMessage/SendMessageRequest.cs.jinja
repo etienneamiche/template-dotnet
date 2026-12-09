@@ -3,7 +3,7 @@ namespace {{ namespace }}.Api.Features.Contact.SendMessage;
 /// <summary>A message sent from the contact form.</summary>
 public sealed record SendMessageRequest
 {
-    /// <summary>Name of the sender, 2 characters at least.</summary>
+    /// <summary>Name of the sender, 2 to 100 characters.</summary>
     public required string Name { get; init; }
 
     /// <summary>Email address to answer to.</summary>
@@ -12,7 +12,7 @@ public sealed record SendMessageRequest
     /// <summary>What the message is about.</summary>
     public required ContactSubject Subject { get; init; }
 
-    /// <summary>The message, 10 characters at least, without links.</summary>
+    /// <summary>The message, 10 to 5000 characters, without links.</summary>
     public required string Message { get; init; }
 
     /// <summary>The sender agrees to be contacted back; must be true.</summary>

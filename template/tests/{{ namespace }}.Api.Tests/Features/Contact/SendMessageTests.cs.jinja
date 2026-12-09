@@ -48,6 +48,28 @@ public sealed class SendMessageTests(WebApplicationFactory<Program> factory) : I
     }
 
     [Fact]
+    public async Task Send_WhenTooLong_Returns400()
+    {
+        var response = await _client.PostAsJsonAsync(Route, Message(new string('a', 5001)), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        problem.GetProperty("errors").TryGetProperty("Message", out _).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Send_WhenTheEmailIsEmpty_ReturnsASingleMessage()
+    {
+        var invalid = new { name = "Ada Lovelace", email = "", subject = "Idea", message = "Une idée pour la prochaine version.", consent = true };
+
+        var response = await _client.PostAsJsonAsync(Route, invalid, TestContext.Current.CancellationToken);
+
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
+        var messages = problem.GetProperty("errors").GetProperty("Email").EnumerateArray().Select(message => message.GetString()).ToArray();
+        messages.ShouldBe(["Saisissez une adresse e-mail valide."]);
+    }
+
+    [Fact]
     public async Task Send_WhenTheMessageHasALink_Returns422()
     {
         var response = await _client.PostAsJsonAsync(Route, Message("Voir https://example.com pour le détail."), TestContext.Current.CancellationToken);
