@@ -1,0 +1,8 @@
+# Généré par Copier : ne pas modifier à la main. Mise à jour : copier update --trust
+_commit: v0.6.4
+_src_path: gh:etienneamiche/harness
+description: Template Copier du back .NET (minimal APIs, tranches verticales)
+hook_profile: standard
+kind: template
+modules: []
+project_name: template-dotnet
