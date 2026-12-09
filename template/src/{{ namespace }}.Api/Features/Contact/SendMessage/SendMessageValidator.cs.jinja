@@ -15,7 +15,12 @@ internal sealed class SendMessageValidator : AbstractValidator<SendMessageReques
             .WithMessage("Saisissez au moins 2 caractères.")
             .MaximumLength(100)
             .WithMessage("Saisissez au plus 100 caractères.");
+        // Stop at the first failure: an empty email gets one message, not two. NotEmpty also refuses
+        // null, which EmailAddress accepts.
         RuleFor(request => request.Email)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty()
+            .WithMessage("Saisissez une adresse e-mail valide.")
             .EmailAddress()
             .WithMessage("Saisissez une adresse e-mail valide.")
             .MaximumLength(254)

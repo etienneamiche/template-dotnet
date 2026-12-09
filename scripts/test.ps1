@@ -93,13 +93,13 @@ try {
     # The architecture test refuses an action that uses another one, even of the same subject, and
     # accepts subjects and actions whose names share a prefix (Contact and ContactAdmin).
     $cases = @(
-      @{ Name = 'refuses an action that uses a sibling action'; Refused = $true; Files = @{
+      @{ Name = 'refuses an action that uses a sibling action'; Rule = 'Feature_WhenAnyOtherFeature_DoesNotDependOnIt'; Files = @{
           'Contact/ListMessages/ListMessagesHandler.cs' = "using DemoCheck.Api.Features.Contact.SendMessage;`n`nnamespace DemoCheck.Api.Features.Contact.ListMessages;`n`npublic static class ListMessagesHandler`n{`n    public static ContactSubject Handle() => ContactSubject.Idea;`n}"
         } }
-      @{ Name = 'refuses a type outside of a Subject/Action folder'; Refused = $true; Files = @{
+      @{ Name = 'refuses a type outside of a Subject/Action folder'; Rule = 'Features_EveryTypeSitsInASubjectAndActionFolder'; Files = @{
           'Contact/ContactHelper.cs' = "namespace DemoCheck.Api.Features.Contact;`n`npublic static class ContactHelper`n{`n    public static int Value() => 1;`n}"
         } }
-      @{ Name = 'accepts names that share a prefix'; Refused = $false; Files = @{
+      @{ Name = 'accepts names that share a prefix'; Rule = $null; Files = @{
           'ContactAdmin/Archive/ArchiveHandler.cs' = "namespace DemoCheck.Api.Features.ContactAdmin.Archive;`n`npublic static class ArchiveHandler`n{`n    public static ArchiveResponse Handle() => new(1);`n}`n`npublic sealed record ArchiveResponse(int Count);"
           'Contact/SendMessageAll/SendMessageAllHandler.cs' = "namespace DemoCheck.Api.Features.Contact.SendMessageAll;`n`npublic static class SendMessageAllHandler`n{`n    public static SendMessageAllResponse Handle() => new(1);`n}`n`npublic sealed record SendMessageAllResponse(int Count);"
         } }
@@ -114,9 +114,10 @@ try {
       }
       try {
         $output = dotnet test --solution DemoCheck.slnx 2>&1 | Out-String
-        $ok = if ($case.Refused) { $LASTEXITCODE -ne 0 -and $output -match 'ArchitectureTests' } else { $LASTEXITCODE -eq 0 }
+        # A refusal must come from the rule of the case, so that a weakened rule cannot hide behind another one.
+        $ok = if ($case.Rule) { $LASTEXITCODE -ne 0 -and $output -match [regex]::Escape($case.Rule) } else { $LASTEXITCODE -eq 0 }
         if (-not $ok) {
-          throw "architecture test: expected refused=$($case.Refused): $output"
+          throw "architecture test: expected $(if ($case.Rule) { "a refusal by $($case.Rule)" } else { 'no refusal' }): $output"
         }
       } finally {
         $written | ForEach-Object { Remove-Item -LiteralPath $_ }
@@ -187,7 +188,8 @@ try {
   Write-Host "  $_" -ForegroundColor Red
   $failed += 'update'
 }
-# Each value the template does not implement yet is refused, instead of a half-generated project; so is\n# a port out of range.
+# Each value the template does not implement yet is refused, instead of a half-generated project; so is
+# a port out of range.
 Write-Host '== refused values' -ForegroundColor Yellow
 foreach ($value in 'has_frontend=true', 'postgres=true', 'auth=oidc', 'port=80') {
   $target = Join-Path $root 'refused'

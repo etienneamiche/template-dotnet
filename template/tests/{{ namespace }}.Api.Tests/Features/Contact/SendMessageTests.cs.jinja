@@ -57,13 +57,16 @@ public sealed class SendMessageTests(WebApplicationFactory<Program> factory) : I
         problem.GetProperty("errors").TryGetProperty("Message", out _).ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task Send_WhenTheEmailIsEmpty_ReturnsASingleMessage()
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task Send_WhenTheEmailIsEmpty_ReturnsASingleMessage(string? email)
     {
-        var invalid = new { name = "Ada Lovelace", email = "", subject = "Idea", message = "Une idée pour la prochaine version.", consent = true };
+        var invalid = new { name = "Ada Lovelace", email, subject = "Idea", message = "Une idée pour la prochaine version.", consent = true };
 
         var response = await _client.PostAsJsonAsync(Route, invalid, TestContext.Current.CancellationToken);
 
+        response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
         var problem = await response.Content.ReadFromJsonAsync<JsonElement>(TestContext.Current.CancellationToken);
         var messages = problem.GetProperty("errors").GetProperty("Email").EnumerateArray().Select(message => message.GetString()).ToArray();
         messages.ShouldBe(["Saisissez une adresse e-mail valide."]);

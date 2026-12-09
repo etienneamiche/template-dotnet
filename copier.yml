@@ -4,9 +4,9 @@ _subdirectory: template
 _answers_file: .copier-answers.dotnet.yml
 _templates_suffix: .jinja
 
-# Fichiers que l'app modifie toujours : créés une fois, jamais écrasés par une mise à jour (mais
-# recréés s'ils sont supprimés). La fonctionnalité d'exemple n'y est pas : une mise à jour respecte
-# sa suppression, comme celle de tout fichier du template.
+# Fichiers que l'app modifie toujours : créés une fois, jamais écrasés par une mise à jour. La
+# fonctionnalité d'exemple n'y est pas : une mise à jour fusionne ses changements, et respecte sa
+# suppression comme celle de tout fichier du template.
 _skip_if_exists:
   - src/*.Api/Program.cs
   - src/*.Api/appsettings*.json
