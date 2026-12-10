@@ -118,22 +118,36 @@ public sealed class ReadinessTests(ApiFactory factory) : IClassFixture<ApiFactor
 
         private async Task AcceptAsync()
         {
-            try
+            while (!_stop.IsCancellationRequested)
             {
-                while (true)
+                TcpClient inbound;
+                try
                 {
-                    var inbound = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    _connections.Add(inbound);
-                    var outbound = new TcpClient();
-                    _connections.Add(outbound);
-                    await outbound.ConnectAsync(_target, _stop.Token);
-                    _ = PipeAsync(inbound, outbound);
-                    _ = PipeAsync(outbound, inbound);
+                    inbound = await _listener.AcceptTcpClientAsync(_stop.Token);
                 }
-            }
-            catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
-            {
-                // Stopped.
+                catch (Exception exception) when (_stop.IsCancellationRequested
+                    && exception is OperationCanceledException or SocketException or ObjectDisposedException)
+                {
+                    return;
+                }
+
+                _connections.Add(inbound);
+                var outbound = new TcpClient();
+                _connections.Add(outbound);
+                try
+                {
+                    await outbound.ConnectAsync(_target, _stop.Token);
+                }
+                catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
+                {
+                    // The database is out of reach (or the relay stops): close this connection at once, so the
+                    // check fails on it instead of waiting for its delay, and keep relaying the next ones.
+                    inbound.Dispose();
+                    continue;
+                }
+
+                _ = PipeAsync(inbound, outbound);
+                _ = PipeAsync(outbound, inbound);
             }
         }
 
