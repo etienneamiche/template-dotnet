@@ -31,9 +31,15 @@ public static class DatabaseExtensions
 
         builder.Services.AddDbContext<{{ namespace }}DbContext>(options => options.UseNpgsql(connection));
 
-        // The check opens its own connection, with the delay as connection timeout: Npgsql does not honour
-        // cancellation once the server has accepted the connection, but its timeout covers the whole opening.
-        var readiness = new NpgsqlConnectionStringBuilder(connection) { Timeout = (int)ReadinessTimeout.TotalSeconds }.ConnectionString;
+        // The check opens its own connection, outside any pool: a pooled connection would be handed back
+        // without reaching the server, and an outage would go unseen. The delay is its connection timeout:
+        // Npgsql does not honour cancellation once the server has accepted the connection, but its timeout
+        // covers the whole opening.
+        var readiness = new NpgsqlConnectionStringBuilder(connection)
+        {
+            Pooling = false,
+            Timeout = (int)ReadinessTimeout.TotalSeconds,
+        }.ConnectionString;
         builder.Services.AddHealthChecks().AddAsyncCheck(
             ReadinessCheck,
             async cancellationToken =>

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -36,6 +37,23 @@ public sealed class ReadinessTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task Ready_WhenTheDatabaseGoesDownAfterASuccess_Returns503()
+    {
+        // The API reaches the test database through a relay, then the relay goes away with its connections.
+        using var relay = new TcpRelay(new IPEndPoint(IPAddress.Loopback, {{ db_port }}));
+        using var app = factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("ConnectionStrings:Default", $"Host=127.0.0.1;Port={relay.Port};Username=postgres;Database={{ db_name }}_test"));
+        var client = app.CreateClient();
+
+        var before = await client.GetAsync("/ready", TestContext.Current.CancellationToken);
+        relay.Stop();
+        var after = await client.GetAsync("/ready", TestContext.Current.CancellationToken);
+
+        before.StatusCode.ShouldBe(HttpStatusCode.OK);
+        after.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+    }
+
+    [Fact]
     public async Task Ready_WhenTheDatabaseHangs_Returns503WithinTheDelay()
     {
         // Accepts the connection and never answers: only the delay of the check ends the wait,
@@ -61,5 +79,74 @@ public sealed class ReadinessTests(ApiFactory factory) : IClassFixture<ApiFactor
         using var missing = factory.WithWebHostBuilder(builder => builder.UseSetting("ConnectionStrings:Default", string.Empty));
 
         Should.Throw<InvalidOperationException>(() => missing.CreateClient()).Message.ShouldContain("ConnectionStrings:Default");
+    }
+
+    /// <summary>Forwards TCP connections to a target until stopped, then closes all of them.</summary>
+    private sealed class TcpRelay : IDisposable
+    {
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly IPEndPoint _target;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly ConcurrentBag<TcpClient> _connections = [];
+
+        public TcpRelay(IPEndPoint target)
+        {
+            _target = target;
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = AcceptAsync();
+        }
+
+        public int Port { get; }
+
+        public void Stop()
+        {
+            _stop.Cancel();
+            _listener.Stop();
+            foreach (var connection in _connections)
+            {
+                connection.Dispose();
+            }
+        }
+
+        public void Dispose()
+        {
+            Stop();
+            _listener.Dispose();
+            _stop.Dispose();
+        }
+
+        private async Task AcceptAsync()
+        {
+            try
+            {
+                while (true)
+                {
+                    var inbound = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    _connections.Add(inbound);
+                    var outbound = new TcpClient();
+                    _connections.Add(outbound);
+                    await outbound.ConnectAsync(_target, _stop.Token);
+                    _ = PipeAsync(inbound, outbound);
+                    _ = PipeAsync(outbound, inbound);
+                }
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException or ObjectDisposedException)
+            {
+                // Stopped.
+            }
+        }
+
+        private async Task PipeAsync(TcpClient from, TcpClient to)
+        {
+            try
+            {
+                await from.GetStream().CopyToAsync(to.GetStream(), _stop.Token);
+            }
+            catch (Exception exception) when (exception is OperationCanceledException or IOException or SocketException or ObjectDisposedException)
+            {
+                // Stopped, or one side closed.
+            }
+        }
     }
 }
