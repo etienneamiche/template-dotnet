@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using Shouldly;
 
 namespace {{ namespace }}.Api.Tests;
@@ -31,5 +33,33 @@ public sealed class ReadinessTests(ApiFactory factory) : IClassFixture<ApiFactor
         ready.Headers.CacheControl?.NoStore.ShouldBe(true);
         (await ready.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBe("Unhealthy");
         healthz.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Ready_WhenTheDatabaseHangs_Returns503WithinTheDelay()
+    {
+        // Accepts the connection and never answers: only the delay of the check ends the wait,
+        // well before the connection timeout of Npgsql (15 s).
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var stuck = factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("ConnectionStrings:Default", $"Host=127.0.0.1;Port={port};Username=postgres;Database={{ db_name }}_test"));
+        var client = stuck.CreateClient();
+
+        var watch = Stopwatch.StartNew();
+        var ready = await client.GetAsync("/ready", TestContext.Current.CancellationToken);
+        watch.Stop();
+
+        ready.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        watch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public void Start_WithoutAConnectionString_Fails()
+    {
+        using var missing = factory.WithWebHostBuilder(builder => builder.UseSetting("ConnectionStrings:Default", string.Empty));
+
+        Should.Throw<InvalidOperationException>(() => missing.CreateClient()).Message.ShouldContain("ConnectionStrings:Default");
     }
 }

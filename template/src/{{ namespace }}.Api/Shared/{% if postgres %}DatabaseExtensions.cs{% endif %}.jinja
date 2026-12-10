@@ -1,6 +1,7 @@
 using {{ namespace }}.Data.Generated;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Npgsql;
 
 namespace {{ namespace }}.Api.Shared;
 
@@ -29,9 +30,19 @@ public static class DatabaseExtensions
         }
 
         builder.Services.AddDbContext<{{ namespace }}DbContext>(options => options.UseNpgsql(connection));
-        builder.Services.AddHealthChecks().AddDbContextCheck<{{ namespace }}DbContext>(ReadinessCheck);
-        builder.Services.Configure<HealthCheckServiceOptions>(options =>
-            options.Registrations.Single(registration => registration.Name == ReadinessCheck).Timeout = ReadinessTimeout);
+
+        // The check opens its own connection, with the delay as connection timeout: Npgsql does not honour
+        // cancellation once the server has accepted the connection, but its timeout covers the whole opening.
+        var readiness = new NpgsqlConnectionStringBuilder(connection) { Timeout = (int)ReadinessTimeout.TotalSeconds }.ConnectionString;
+        builder.Services.AddHealthChecks().AddAsyncCheck(
+            ReadinessCheck,
+            async cancellationToken =>
+            {
+                await using var check = new NpgsqlConnection(readiness);
+                await check.OpenAsync(cancellationToken);
+                return HealthCheckResult.Healthy();
+            },
+            timeout: ReadinessTimeout);
         return builder;
     }
 }

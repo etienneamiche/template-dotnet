@@ -14,7 +14,7 @@ services:
     volumes:
       - db-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD", "pg_isready", "--username", "postgres", "--dbname", "{{ db_name }}"]
+      test: ["CMD", "pg_isready", "--host", "127.0.0.1", "--username", "postgres", "--dbname", "{{ db_name }}"]
       interval: 2s
       timeout: 5s
       retries: 30

@@ -19,7 +19,7 @@ Le back généré suit l'ADR 0001 de `services` :
 - **`src/<App>.Api/Shared/`** : le code commun à plusieurs fonctionnalités ; vide au départ, sauf avec `postgres` : `DatabaseExtensions` (contexte EF sur `ConnectionStrings:Default`, contrôle de la base sur `/ready` seulement, avec un délai).
 - **`src/<App>.Contracts/`** : les types partagés avec le front, vide au départ.
 - **`src/<App>.Data/`** (`postgres`) : le DbContext et les entités, générés dans `Generated/` par le scaffold, jamais modifiés à la main.
-- **`tests/<App>.Api.Tests/`** : `ArchitectureTests` (NetArchTest : une action ne dépend d'aucune autre, chaque type de `Features/` dans un dossier `<Sujet>/<Action>/`, `Data` réservé à `Features/` et `Shared/`, `Contracts` indépendant de l'app) et un fichier de tests d'intégration par fonctionnalité, sous `Features/`. Avec `postgres` : `ApiFactory` (l'API sur la base de test) et `ReadinessTests` (`/ready` à 200, puis à 503 base injoignable, `/healthz` toujours à 200).
+- **`tests/<App>.Api.Tests/`** : `ArchitectureTests` (NetArchTest : une action ne dépend d'aucune autre, chaque type de `Features/` dans un dossier `<Sujet>/<Action>/`, `Data` réservé à `Features/` et `Shared/`, `Contracts` indépendant de l'app) et un fichier de tests d'intégration par fonctionnalité, sous `Features/`. Avec `postgres` : `ApiFactory` (l'API sur la base de test) et `ReadinessTests` (`/ready` à 200, à 503 base injoignable ou muette dans le délai, `/healthz` toujours à 200, refus de démarrer sans chaîne de connexion).
 
 ## Données
 

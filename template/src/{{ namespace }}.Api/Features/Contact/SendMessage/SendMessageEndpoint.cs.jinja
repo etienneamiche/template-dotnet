@@ -15,8 +15,7 @@ public static class SendMessageEndpoint
             .WithSummary("Envoie un message de contact")
             // The success comes from the return type; the status of a planned case is declared here.
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
-
-{%- if postgres %}
+{% if postgres %}
     public static async Task<Results<Ok<SendMessageResponse>, ProblemHttpResult>> SendAsync(
         SendMessageRequest request, TimeProvider time, {{ namespace }}DbContext db, CancellationToken cancellationToken) =>
         (await SendMessageHandler.HandleAsync(request, time, db, cancellationToken)).ToResult(TypedResults.Ok);
