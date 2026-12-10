@@ -1,0 +1,35 @@
+using System.Net;
+using Shouldly;
+
+namespace {{ namespace }}.Api.Tests;
+
+/// <summary>/ready checks the database; /healthz never does, so an outage takes the app out of traffic without restarting it.</summary>
+public sealed class ReadinessTests(ApiFactory factory) : IClassFixture<ApiFactory>
+{
+    // Nothing listens on this port: the connection is refused at once.
+    private const string Unreachable = "Host=127.0.0.1;Port=1;Username=postgres;Database={{ db_name }}_test";
+
+    [Fact]
+    public async Task Ready_WhenTheDatabaseAnswers_Returns200WithoutCache()
+    {
+        var response = await factory.CreateClient().GetAsync("/ready", TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        response.Headers.CacheControl?.NoStore.ShouldBe(true);
+    }
+
+    [Fact]
+    public async Task Ready_WhenTheDatabaseIsUnreachable_Returns503AndHealthzStays200()
+    {
+        using var down = factory.WithWebHostBuilder(builder => builder.UseSetting("ConnectionStrings:Default", Unreachable));
+        var client = down.CreateClient();
+
+        var ready = await client.GetAsync("/ready", TestContext.Current.CancellationToken);
+        var healthz = await client.GetAsync("/healthz", TestContext.Current.CancellationToken);
+
+        ready.StatusCode.ShouldBe(HttpStatusCode.ServiceUnavailable);
+        ready.Headers.CacheControl?.NoStore.ShouldBe(true);
+        (await ready.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).ShouldBe("Unhealthy");
+        healthz.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+}

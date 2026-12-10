@@ -1,0 +1,37 @@
+using {{ namespace }}.Data.Generated;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+
+namespace {{ namespace }}.Api.Shared;
+
+/// <summary>The database of the app: its EF context, and the readiness check on it.</summary>
+public static class DatabaseExtensions
+{
+    /// <summary>The connection string, ConnectionStrings:Default (ConnectionStrings__Default as an environment variable).</summary>
+    public const string ConnectionName = "Default";
+
+    /// <summary>Name of the readiness check on the database.</summary>
+    public const string ReadinessCheck = "database";
+
+    // A stuck database must not stall /ready: past this delay, the check fails and /ready answers 503.
+    private static readonly TimeSpan ReadinessTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Registers the EF context on the connection string, and a check of the database on /ready only:
+    /// /healthz never depends on it, so a database outage takes the app out of traffic without restarting it.
+    /// </summary>
+    public static WebApplicationBuilder AddDatabase(this WebApplicationBuilder builder)
+    {
+        var connection = builder.Configuration.GetConnectionString(ConnectionName);
+        if (string.IsNullOrWhiteSpace(connection))
+        {
+            throw new InvalidOperationException($"The connection string ConnectionStrings:{ConnectionName} is missing.");
+        }
+
+        builder.Services.AddDbContext<{{ namespace }}DbContext>(options => options.UseNpgsql(connection));
+        builder.Services.AddHealthChecks().AddDbContextCheck<{{ namespace }}DbContext>(ReadinessCheck);
+        builder.Services.Configure<HealthCheckServiceOptions>(options =>
+            options.Registrations.Single(registration => registration.Name == ReadinessCheck).Timeout = ReadinessTimeout);
+        return builder;
+    }
+}

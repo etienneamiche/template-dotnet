@@ -1,8 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
     <ProjectReference Include="../{{ namespace }}.Contracts/{{ namespace }}.Contracts.csproj" />
+{%- if postgres %}
+    <ProjectReference Include="../{{ namespace }}.Data/{{ namespace }}.Data.csproj" />
+{%- endif %}
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MarbleStudio.Hosting" />
+{%- if postgres %}
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" />
+{%- endif %}
   </ItemGroup>
 </Project>

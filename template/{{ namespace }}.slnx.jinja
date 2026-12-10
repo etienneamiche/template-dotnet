@@ -2,6 +2,9 @@
   <Folder Name="/src/">
     <Project Path="src/{{ namespace }}.Api/{{ namespace }}.Api.csproj" />
     <Project Path="src/{{ namespace }}.Contracts/{{ namespace }}.Contracts.csproj" />
+{%- if postgres %}
+    <Project Path="src/{{ namespace }}.Data/{{ namespace }}.Data.csproj" />
+{%- endif %}
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/{{ namespace }}.Api.Tests/{{ namespace }}.Api.Tests.csproj" />

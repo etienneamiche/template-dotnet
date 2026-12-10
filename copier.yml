@@ -42,7 +42,21 @@ postgres:
   type: bool
   default: false
   when: false
-  validator: "{% if postgres %}Seul postgres: false est implémenté (la base arrive à l'étape postgres de la phase 6).{% endif %}"
+  # La base de test, <base>_test, doit rester un identifiant Postgres (63 caractères au plus).
+  validator: "{% if postgres and project_name | length > 58 %}Avec postgres, le nom de l'app fait 58 caractères au plus.{% endif %}"
+
+# Port de Postgres en local (option postgres), publié sur 127.0.0.1 : new-project.ps1 le passe par --data.
+db_port:
+  type: int
+  default: 5432
+  when: false
+  validator: "{% if db_port < 1024 or db_port > 65535 %}Un port de base entre 1024 et 65535.{% endif %}"
+
+# Nom de la base locale, déduit du nom de l'app : facture-pro → facture_pro.
+db_name:
+  type: str
+  default: "{{ project_name | replace('-', '_') }}"
+  when: false
 
 auth:
   type: str

@@ -1,8 +1,14 @@
 using {{ namespace }}.Api.Features.Contact.SendMessage;
+{%- if postgres %}
+using {{ namespace }}.Api.Shared;
+{%- endif %}
 using MarbleStudio.Hosting;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddMarbleStudioDefaults();
+{%- if postgres %}
+builder.AddDatabase();
+{%- endif %}
 builder.Services.AddSingleton(TimeProvider.System);
 
 var app = builder.Build();

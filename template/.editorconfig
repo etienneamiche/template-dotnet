@@ -9,6 +9,9 @@ indent_style = space
 
 [*.cs]
 indent_size = 4
+# Shared/ (ADR 0001 of services) is a Visual Basic keyword. CA1716 guards libraries used from other
+# languages: an app checks every kind of symbol against it, except namespaces.
+dotnet_code_quality.CA1716.analyzed_symbol_kinds = NamedType, Method, Property, Event, Parameter
 
 [*.{csproj,props,targets,slnx}]
 indent_size = 2

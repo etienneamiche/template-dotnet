@@ -22,7 +22,16 @@ Plus tard, `copier update -a .copier-answers.dotnet.yml` dans `backend/` reporte
 | `project_name` | minuscules, chiffres, tirets | Préfixe des projets et des espaces de noms, en PascalCase (`facture-pro` → `FacturePro.Api`). Par défaut, le dossier parent |
 | `port` | entier de 1024 à 65535 | Port de l'API en local, dans `launchSettings.json` et les fichiers `.http` (5080 par défaut) |
 
-Les questions cachées `has_frontend`, `postgres` et `auth` relient les briques entre elles ; elles sont passées par `--data`. Seules `has_frontend: false`, `postgres: false` et `auth: none` existent pour l'instant : une autre valeur est refusée. Copier ne les mémorise pas : `copier update` les reprend de `--data`, sinon de leur valeur par défaut.
+Les questions cachées relient les briques entre elles ; elles sont passées par `--data` :
+
+| Question cachée | Valeurs | Effet |
+|---|---|---|
+| `postgres` | `false` (défaut) · `true` | Une base Postgres locale, ses migrations SQL et son code EF généré (voir « Avec `postgres` ») |
+| `db_port` | entier de 1024 à 65535 | Port de Postgres en local, publié sur 127.0.0.1 (5432 par défaut) ; avec `postgres` seulement |
+| `has_frontend` | `false` | Le back relié à un front arrive avec l'étape OpenAPI : `true` est refusé |
+| `auth` | `none` | Les autres valeurs sont refusées |
+
+Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `<base>_test`, reste un identifiant Postgres). Copier ne mémorise pas ces réponses : `copier update` les reprend de `--data`, sinon de leur valeur par défaut. Une mise à jour d'une app qui a une base doit donc repasser `postgres=true` et son `db_port`.
 
 ## Ce qui est généré
 
@@ -45,13 +54,40 @@ backend/
     └── <App>.Api.Tests/                   intégration, par fonctionnalité, et test d'architecture
 ```
 
+### Avec `postgres`
+
+```
+backend/
+├── compose.yaml                           Postgres local (db) et migrateur commun (migrator)
+├── .config/dotnet-tools.json              dotnet-ef, outil local
+├── db/migrations/0001.0.create-contact-message.sql
+├── src/
+│   ├── <App>.Api/Shared/DatabaseExtensions.cs   contexte EF, contrôle de la base sur /ready
+│   └── <App>.Data/Generated/              DbContext et entités, générés par le scaffold
+└── tests/<App>.Api.Tests/
+    ├── ApiFactory.cs                      l'API sur la base de test
+    └── ReadinessTests.cs                  /ready selon la base, /healthz sans elle
+```
+
+- **La base locale** est déclarée par `compose.yaml` : Postgres 18 sur `127.0.0.1:<db_port>`, sans mot de passe (elle ne sert qu'au poste), base `<base>` (le nom de l'app, tirets en `_`). Le service `migrator` est l'image publique du migrateur commun de `libs`, à la version figée dans ce fichier. `scripts/db.ps1`, posé par le harness (v0.6.7 et suivantes), s'en sert : `up`, `migrate`, `scaffold`, `update`, `reset`. `scripts/launch.ps1` migre la base avant de lancer l'API.
+- **Le schéma est défini en SQL**, dans `db/migrations/NNNN.<issue>.<slug>.sql`. Le code EF de `Data/Generated/` en est le scaffold (`db.ps1 scaffold`), jamais modifié à la main ; ses fichiers sont marqués comme générés (`Generated/.editorconfig`), les analyseurs et `dotnet format` les laissent de côté.
+- **La chaîne de connexion** est `ConnectionStrings:Default` : celle du poste dans `appsettings.Local.json` (sans secret), ailleurs la variable `ConnectionStrings__Default`. Sans elle, l'API refuse de démarrer.
+- **`/ready` vérifie la base**, avec un délai de 2 secondes, et répond 503 quand elle est injoignable : l'app sort du trafic sans être redémarrée. `/healthz` n'en dépend jamais. Les réponses ne donnent que `Healthy` ou `Unhealthy`, sans cache.
+- **L'exemple enregistre le message** dans `contact_message` ; l'entité EF ne sort pas du handler, qui renvoie un `record`.
+- **Les tests d'intégration visent la base de test**, `<base>_test`, à recréer avant de les lancer :
+
+```powershell
+pwsh -NoProfile -File scripts/db.ps1 reset -Database <base>_test
+dotnet test --solution backend/<App>.slnx
+```
+
 La fonctionnalité d'exemple reçoit le message du formulaire de contact de `template-react`, avec les mêmes règles, plus une longueur maximale par champ. Elle montre les trois issues d'une route : le succès (200 et un reçu), l'entrée invalide (400, détail par champ) et le cas prévu (422 : un message qui contient un lien). Un champ absent ou une valeur inconnue (`subject`) est refusé avant le validateur, par la lecture du JSON : 400 aussi, mais sous la clé `$` ou `$.<champ>`, sans le message du validateur. Elle est à remplacer par la première vraie fonctionnalité.
 
 | Commande (dans `backend/`) | Rôle |
 |---|---|
 | `dotnet build` | Build, avertissements traités en erreurs |
 | `dotnet format --verify-no-changes` | Contrôle du format et du style |
-| `dotnet test --solution <App>.slnx` | Tests d'intégration et d'architecture |
+| `dotnet test --solution <App>.slnx` | Tests d'intégration et d'architecture (avec `postgres`, après le `reset` de la base de test) |
 | `dotnet watch --project src/<App>.Api` | L'API en local (ce que fait `scripts/launch.ps1`) |
 
 En local, OpenAPI est sur `/openapi/v1.json` et Scalar sur `/scalar/` ; `/healthz` et `/ready` répondent dans tous les environnements.
@@ -66,7 +102,7 @@ En local, OpenAPI est sur `/openapi/v1.json` et Scalar sur `/scalar/` ; `/health
 - **Test d'architecture NetArchTest** : le compilateur n'empêche pas une fonctionnalité d'en utiliser une autre, ce test le refuse, même entre deux actions du même sujet. Il vérifie aussi que chaque type de `Features/` est rangé dans un dossier `<Sujet>/<Action>/`, que seuls `Features/` et `Shared/` utilisent `Data`, et que `Contracts` ne dépend ni de `Api` ni de `Data`. Il est obligatoire, et ne s'affaiblit pas.
 - **`TimeProvider` injecté** : l'heure se remplace dans un test, au lieu de dépendre de l'horloge.
 - **Tests d'intégration par `WebApplicationFactory`** : l'API entière, en mémoire, sans port ouvert ; ils vérifient aussi que le document OpenAPI annonce chaque code de la route.
-- **.NET 11, `.slnx`, versions centralisées, analyseurs du harness** : le socle du module `dotnet`, avec `TreatWarningsAsErrors` et les règles de style évaluées au build.
+- **.NET 11, `.slnx`, versions centralisées, analyseurs du harness** : le socle du module `dotnet`, avec `TreatWarningsAsErrors` et les règles de style évaluées au build. Seule exception, dans `.editorconfig` : CA1716 ne vérifie pas les espaces de noms, car `Shared` (ADR 0001) est un mot réservé de Visual Basic, sans effet pour une app.
 
 ## Faire évoluer le template
 
@@ -75,3 +111,5 @@ pwsh -NoProfile -File scripts/test.ps1
 ```
 
 `scripts/test.ps1` génère un projet dans un dossier temporaire, avec les changements non commités, puis lance build, format, tests et l'API elle-même (`/healthz`, OpenAPI, Scalar). Il vérifie aussi que le test d'architecture refuse une action qui en utilise une autre et un type rangé hors d'un dossier `<Sujet>/<Action>/`, sans refuser deux noms au même début (`Contact`, `ContactAdmin`) ; qu'une mise à jour du template ne ramène pas l'exemple qu'une app a remplacé ; et que chaque valeur non implémentée des questions cachées, comme un port hors limites, est refusée.
+
+Le scénario `postgres` demande Docker et le harness voisin (`../harness`, ou `-Harness`), dont il prend `scripts/db.ps1`. Il génère un projet avec `postgres=true`, le migre par le migrateur commun, recrée la base de test, lance build, format et tests, vérifie que le code EF livré est celui que produit le scaffold, puis lance l'API et attend 200 sur `/ready`. Il supprime ensuite sa base (`docker compose down --volumes`).
