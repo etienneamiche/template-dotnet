@@ -1,12 +1,23 @@
 using System.Net;
 using System.Text.Json;
 using {{ namespace }}.Api.Features.Contact.SendMessage;
+{%- if postgres %}
+using {{ namespace }}.Data.Generated;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+{%- else %}
 using Microsoft.AspNetCore.Mvc.Testing;
+{%- endif %}
 using Shouldly;
 
 namespace {{ namespace }}.Api.Tests.Features.Contact;
 
+{% if postgres -%}
+/// <summary>Against the test database (see <see cref="ApiFactory"/>).</summary>
+public sealed class SendMessageTests(ApiFactory factory) : IClassFixture<ApiFactory>
+{%- else -%}
 public sealed class SendMessageTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+{%- endif %}
 {
     private const string Route = "/api/contact/messages";
     private readonly HttpClient _client = factory.CreateClient();
@@ -30,6 +41,36 @@ public sealed class SendMessageTests(WebApplicationFactory<Program> factory) : I
         receipt.ShouldNotBeNull();
         receipt.Id.ShouldNotBe(Guid.Empty);
     }
+{%- if postgres %}
+
+    [Fact]
+    public async Task Send_WhenValid_StoresTheMessage()
+    {
+        var response = await _client.PostAsJsonAsync(Route, Message(), TestContext.Current.CancellationToken);
+        var receipt = await response.Content.ReadFromJsonAsync<SendMessageResponse>(TestContext.Current.CancellationToken);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<{{ namespace }}DbContext>();
+        var stored = await db.ContactMessages.AsNoTracking()
+            .SingleAsync(message => message.Id == receipt!.Id, TestContext.Current.CancellationToken);
+        stored.Name.ShouldBe("Ada Lovelace");
+        stored.Subject.ShouldBe("Idea");
+        // Postgres keeps microseconds, .NET ticks of 100 ns.
+        stored.ReceivedAt.ShouldBe(receipt!.ReceivedAt.UtcDateTime, TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
+    public async Task Send_WhenTheMessageHasALink_StoresNothing()
+    {
+        var text = $"Voir https://example.com/{Guid.NewGuid()} pour le détail.";
+
+        await _client.PostAsJsonAsync(Route, Message(text), TestContext.Current.CancellationToken);
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<{{ namespace }}DbContext>();
+        (await db.ContactMessages.AnyAsync(message => message.Message == text, TestContext.Current.CancellationToken)).ShouldBeFalse();
+    }
+{%- endif %}
 
     [Fact]
     public async Task Send_WhenInvalid_Returns400WithTheErrorsByField()

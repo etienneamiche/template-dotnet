@@ -1,0 +1,13 @@
+{
+{%- if postgres %}
+  "ConnectionStrings": {
+    "Default": "Host=127.0.0.1;Port={{ db_port }};Username=postgres;Database={{ db_name }}"
+  },
+{%- endif %}
+  "Logging": {
+    "LogLevel": {
+      "Default": "Debug",
+      "Microsoft.AspNetCore": "Information"
+    }
+  }
+}

@@ -9,7 +9,9 @@
   uses another one and a type outside of a Subject/Action folder, and accepts names that share a
   prefix; that an update of the template does not bring back the example feature the app removed;
   and that each value of a hidden question that is not implemented yet, and a port out of range,
-  are refused. The dotnet module of the harness gives the generated project its analyzer config.
+  are refused. The postgres scenario generates a project with postgres=true and runs it against a real
+  local Postgres (Docker), through scripts/db.ps1 of the harness: migrations, tests on the test
+  database, the shipped EF code equal to the scaffold, and /ready in a real run. The dotnet module of the harness gives the generated project its analyzer config.
   MarbleStudio.Hosting comes from nuget.org, at the version the template declares.
 
 .EXAMPLE
@@ -44,7 +46,7 @@ function Get-FreePort {
 
 # Starts the API as launch.ps1 does (launch profile: Local environment, port of the template), checks
 # the given paths, then stops it.
-function Test-Run([string] $Api, [string[]] $Paths, [int] $Port) {
+function Test-Run([string] $Api, [string[]] $Paths, [int] $Port, [string] $ProcessName = 'DemoCheck.Api') {
   $log = Join-Path $root 'run.log'
   $process = Start-Process dotnet -ArgumentList 'run', '--no-build', '--project', $Api -PassThru -NoNewWindow `
     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
@@ -65,7 +67,7 @@ function Test-Run([string] $Api, [string[]] $Paths, [int] $Port) {
   } finally {
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
     # dotnet run starts the app in a child process: stop it too.
-    Get-Process -Name 'DemoCheck.Api' -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | Stop-Process -Force
   }
 }
 
@@ -134,6 +136,62 @@ try {
   $failed += 'demo-check'
 }
 
+# The postgres option, against a real local Postgres (Docker): migrations by the shared migrator through
+# scripts/db.ps1 of the harness, integration tests on the test database, the EF code of the template equal
+# to what the scaffold generates, and /ready answering on the database in a real run.
+Write-Host '== postgres' -ForegroundColor Yellow
+$pg = Join-Path $root 'demo-pg'
+$pgBackend = Join-Path $pg 'backend'
+$compose = Join-Path $pgBackend 'compose.yaml'
+try {
+  if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'docker is required for the postgres scenario (Docker Desktop).' }
+  $dbScript = Join-Path $Harness "template/{% if kind in ['app', 'game', 'sandbox', 'libs'] and ('react' in modules or 'dotnet' in modules) %}scripts{% endif %}/{% if kind in ['app', 'game', 'sandbox'] and 'dotnet' in modules %}db.ps1{% endif %}"
+  if (-not (Test-Path -LiteralPath $dbScript)) { throw "db.ps1 of the harness not found: $dbScript" }
+  if (Test-Path $pg) { Remove-Item -Recurse -Force $pg }
+  New-Item -ItemType Directory -Force (Join-Path $pg '.harness/modules/dotnet'), (Join-Path $pg 'scripts') | Out-Null
+  Copy-Item -LiteralPath $module (Join-Path $pg '.harness/modules/dotnet/analyzers.globalconfig')
+  Copy-Item -LiteralPath $dbScript (Join-Path $pg 'scripts/db.ps1')
+  Invoke-Step 'git init' { git init --quiet $pg }
+
+  $port = Get-FreePort
+  $dbPort = Get-FreePort
+  Invoke-Step 'copier copy' {
+    copier copy --quiet --defaults --vcs-ref HEAD `
+      --data 'project_name=demo-pg' --data "port=$port" --data 'postgres=true' --data "db_port=$dbPort" `
+      $template $pgBackend
+  }
+  $db = Join-Path $pg 'scripts/db.ps1'
+  Push-Location $pgBackend
+  try {
+    Invoke-Step 'build' { dotnet build DemoPg.slnx --nologo --verbosity quiet }
+    Invoke-Step 'format' { dotnet format DemoPg.slnx --verify-no-changes }
+    Invoke-Step 'db migrate' { pwsh -NoProfile -File $db migrate }
+    Invoke-Step 'db reset of the test database' { pwsh -NoProfile -File $db reset -Database demo_pg_test }
+    Invoke-Step 'test' { dotnet test --solution DemoPg.slnx --no-build }
+
+    # The EF code shipped by the template is what the scaffold generates from the first migration.
+    $generated = 'src/DemoPg.Data/Generated'
+    $read = { Get-ChildItem $generated -Filter *.cs | Sort-Object Name | ForEach-Object { $_.Name; (Get-Content $_.FullName -Raw) -replace "`r`n", "`n" } }
+    $shipped = (& $read) -join "`n"
+    Invoke-Step 'db scaffold' { pwsh -NoProfile -File $db scaffold }
+    if (((& $read) -join "`n") -cne $shipped) { throw "the EF code of the template differs from the scaffold of its migrations ($generated)" }
+    Write-Host '    Generated/ equals the scaffold'
+
+    Write-Host '  run' -ForegroundColor Cyan
+    Test-Run -Api 'src/DemoPg.Api' -Port $port -Paths '/ready', '/openapi/v1.json' -ProcessName 'DemoPg.Api'
+  } finally {
+    Pop-Location
+  }
+  Write-Host '  ok' -ForegroundColor Green
+} catch {
+  Write-Host "  $_" -ForegroundColor Red
+  $failed += 'postgres'
+} finally {
+  if ((Test-Path -LiteralPath $compose) -and (Get-Command docker -ErrorAction SilentlyContinue)) {
+    docker compose --file $compose --profile '*' down --volumes 2>&1 | Out-Null
+  }
+}
+
 # An update of the template keeps what the app did: the example feature, once replaced by the app's
 # own feature, does not come back. The template is committed as is (uncommitted changes included) in
 # a temporary clone, as two versions, to update from the first to the second.
@@ -188,19 +246,28 @@ try {
   Write-Host "  $_" -ForegroundColor Red
   $failed += 'update'
 }
-# Each value the template does not implement yet is refused, instead of a half-generated project; so is
-# a port out of range.
+# Each value the template does not implement yet is refused, instead of a half-generated project; so are
+# a port out of range, and an app name too long for the name of its test database.
 Write-Host '== refused values' -ForegroundColor Yellow
-foreach ($value in 'has_frontend=true', 'postgres=true', 'auth=oidc', 'port=80') {
+$refused = @(
+  @{ Data = @('has_frontend=true'); Reason = 'front arrive' }
+  @{ Data = @('auth=oidc'); Reason = 'Seul auth' }
+  @{ Data = @('port=80'); Reason = 'entre 1024 et 65535' }
+  @{ Data = @('postgres=true', 'db_port=80'); Reason = 'port de base entre 1024 et 65535' }
+  @{ Data = @('postgres=true', "project_name=a$('b' * 58)"); Reason = '58 caractères au plus' }
+)
+foreach ($case in $refused) {
   $target = Join-Path $root 'refused'
   if (Test-Path $target) { Remove-Item -Recurse -Force $target }
-  $output = copier copy --quiet --defaults --vcs-ref HEAD --data $value $template $target 2>&1 | Out-String
+  $data = $case.Data | ForEach-Object { '--data'; $_ }
+  $output = copier copy --quiet --defaults --vcs-ref HEAD @data $template $target 2>&1 | Out-String
+  $name = $case.Data -join ' '
   # Refused by its validator, not by another failure: the messages say what is not implemented.
-  if ($LASTEXITCODE -ne 0 -and $output -match 'Seul (postgres|auth)|front arrive|entre 1024 et 65535') {
-    Write-Host "  $value refused" -ForegroundColor Cyan
+  if ($LASTEXITCODE -ne 0 -and $output.Contains($case.Reason)) {
+    Write-Host "  $name refused" -ForegroundColor Cyan
   } else {
-    Write-Host "  $value was not refused by its validator: $output" -ForegroundColor Red
-    $failed += $value
+    Write-Host "  $name was not refused by its validator: $output" -ForegroundColor Red
+    $failed += $name
   }
 }
 
