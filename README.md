@@ -13,7 +13,7 @@ pwsh -NoProfile -File scripts/launch.ps1
 
 `scripts/launch.ps1`, posé par le harness, lance l'unique projet `backend/src/*.Api` en `dotnet watch`, dans l'environnement `Local`. Le back lit la config d'analyse du harness dans `../.harness/modules/dotnet/analyzers.globalconfig` : il vit dans le `backend/` d'un projet harnessé, pas seul.
 
-Plus tard, `copier update -a .copier-answers.dotnet.yml` dans `backend/` reporte les évolutions du template. `Program.cs` et les `appsettings*.json`, que l'app modifie toujours, ne sont jamais écrasés. Les autres fichiers venus du template suivent la fusion de Copier : une modification de l'app est conservée, et un fichier supprimé, comme la fonctionnalité d'exemple une fois remplacée, ne revient pas. Les fonctionnalités de l'app ne sont pas dans le template : une mise à jour ne les touche pas.
+Plus tard, `copier update -a .copier-answers.dotnet.yml` dans `backend/` reporte les évolutions du template. `Program.cs`, les `appsettings*.json` et `openapi.json`, que l'app modifie toujours (le dernier par son build), ne sont jamais écrasés. Copier les recrée s'ils ont été supprimés : une app sans `openapi.json` reçoit celui de l'exemple, que son build suivant remplace. Les autres fichiers venus du template suivent la fusion de Copier : une modification de l'app est conservée, et un fichier supprimé, comme la fonctionnalité d'exemple une fois remplacée, ne revient pas. Les fonctionnalités de l'app ne sont pas dans le template : une mise à jour ne les touche pas.
 
 ## Options
 
