@@ -28,7 +28,7 @@ Les questions cachées relient les briques entre elles ; elles sont passées par
 |---|---|---|
 | `postgres` | `false` (défaut) · `true` | Une base Postgres locale, ses migrations SQL et son code EF généré (voir « Avec `postgres` ») |
 | `db_port` | entier de 1024 à 65535 | Port de Postgres en local, publié sur 127.0.0.1 (5432 par défaut) ; avec `postgres` seulement |
-| `has_frontend` | `false` | Le back relié à un front arrive avec l'étape OpenAPI : `true` est refusé |
+| `has_frontend` | `false` (défaut) · `true` | Sans effet sur le back : le front lit `openapi.json` et passe, en local, par le proxy de Vite vers `/api` (pas de CORS) |
 | `auth` | `none` | Les autres valeurs sont refusées |
 
 Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `<base>_test`, reste un identifiant Postgres). Copier ne mémorise pas ces réponses : `copier update` les reprend de `--data`, sinon de leur valeur par défaut. Une mise à jour d'une app qui a une base doit donc repasser `postgres=true` et son `db_port`.
@@ -38,6 +38,7 @@ Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `
 ```
 backend/
 ├── <App>.slnx · global.json · Directory.Build.props · Directory.Packages.props · .editorconfig
+├── openapi.json                           la spécification OpenAPI, réécrite à chaque build de l'API
 ├── src/
 │   ├── <App>.Api/
 │   │   ├── Program.cs                     MarbleStudio.Hosting, puis le groupe /api
@@ -90,7 +91,7 @@ La fonctionnalité d'exemple reçoit le message du formulaire de contact de `tem
 | `dotnet test --solution <App>.slnx` | Tests d'intégration et d'architecture (avec `postgres`, après le `reset` de la base de test) |
 | `dotnet watch --project src/<App>.Api` | L'API en local (ce que fait `scripts/launch.ps1`) |
 
-En local, OpenAPI est sur `/openapi/v1.json` et Scalar sur `/scalar/` ; `/healthz` et `/ready` répondent dans tous les environnements.
+En local, OpenAPI est sur `/openapi/v1.json` et Scalar sur `/scalar/` ; `/healthz` et `/ready` répondent dans tous les environnements. Le même document est écrit dans `openapi.json` à chaque build, et se commite avec le code qui le change.
 
 ## Choix techniques
 
@@ -101,6 +102,7 @@ En local, OpenAPI est sur `/openapi/v1.json` et Scalar sur `/scalar/` ; `/health
 - **Validation par FluentValidation sur le groupe `/api`** : `WithFluentValidation()` applique le validateur de chaque argument de route. Une route hors de ce groupe n'est pas validée.
 - **Test d'architecture NetArchTest** : le compilateur n'empêche pas une fonctionnalité d'en utiliser une autre, ce test le refuse, même entre deux actions du même sujet. Il vérifie aussi que chaque type de `Features/` est rangé dans un dossier `<Sujet>/<Action>/`, que seuls `Features/` et `Shared/` utilisent `Data`, et que `Contracts` ne dépend ni de `Api` ni de `Data`. Il est obligatoire, et ne s'affaiblit pas.
 - **`TimeProvider` injecté** : l'heure se remplace dans un test, au lieu de dépendre de l'horloge.
+- **`openapi.json` écrit au build** (`Microsoft.Extensions.ApiDescription.Server`) : le front génère son client depuis ce fichier, sans lancer l'API, et une route modifiée se voit dans le diff de la PR. Le build démarre l'app pour l'écrire, sans servir de requête : avec `postgres`, l'API reconnaît ce démarrage (assembly d'entrée `GetDocument.Insider`) et n'y exige pas de chaîne de connexion. Le fichier est dans `_skip_if_exists` : le template n'en livre que la version de l'exemple.
 - **Tests d'intégration par `WebApplicationFactory`** : l'API entière, en mémoire, sans port ouvert ; ils vérifient aussi que le document OpenAPI annonce chaque code de la route.
 - **.NET 11, `.slnx`, versions centralisées, analyseurs du harness** : le socle du module `dotnet`, avec `TreatWarningsAsErrors` et les règles de style évaluées au build. Seule exception, dans `.editorconfig` : CA1716 ne vérifie pas les espaces de noms, car `Shared` (ADR 0001) est un mot réservé de Visual Basic, sans effet pour une app.
 
@@ -110,6 +112,6 @@ En local, OpenAPI est sur `/openapi/v1.json` et Scalar sur `/scalar/` ; `/health
 pwsh -NoProfile -File scripts/test.ps1
 ```
 
-`scripts/test.ps1` génère un projet dans un dossier temporaire, avec les changements non commités, puis lance build, format, tests et l'API elle-même (`/healthz`, OpenAPI, Scalar). Il vérifie aussi que le test d'architecture refuse une action qui en utilise une autre et un type rangé hors d'un dossier `<Sujet>/<Action>/`, sans refuser deux noms au même début (`Contact`, `ContactAdmin`) ; qu'une mise à jour du template ne ramène pas l'exemple qu'une app a remplacé ; et que chaque valeur non implémentée des questions cachées, comme un port hors limites, est refusée.
+`scripts/test.ps1` génère un projet dans un dossier temporaire, avec les changements non commités, puis lance build, format, tests et l'API elle-même (`/healthz`, OpenAPI, Scalar). Le build doit laisser `openapi.json` identique au fichier livré, avec et sans `postgres`. Il vérifie aussi que le test d'architecture refuse une action qui en utilise une autre et un type rangé hors d'un dossier `<Sujet>/<Action>/`, sans refuser deux noms au même début (`Contact`, `ContactAdmin`) ; qu'une mise à jour du template ne ramène pas l'exemple qu'une app a remplacé ; et que chaque valeur non implémentée des questions cachées, comme un port hors limites, est refusée.
 
 Le scénario `postgres` demande Docker et le harness voisin (`../harness`, ou `-Harness`), dont il prend `scripts/db.ps1`. Il génère un projet avec `postgres=true`, le migre par le migrateur commun, recrée la base de test, lance build, format et tests, vérifie que le code EF livré est celui que produit le scaffold, puis lance l'API et attend 200 sur `/ready`. Il supprime ensuite sa base (`docker compose down --volumes`).

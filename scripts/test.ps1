@@ -5,7 +5,8 @@
 .DESCRIPTION
   copier copy into a temporary folder (with the uncommitted changes of this repository), then build,
   dotnet format, tests, and a real run of the API in the Local environment: /healthz, the OpenAPI
-  document and Scalar must answer. Then checks that the architecture test refuses an action that
+  document and Scalar must answer. The build must leave the shipped openapi.json unchanged, in both
+  variants: the template ships the document its build writes. demo-check is generated with has_frontend=true. Then checks that the architecture test refuses an action that
   uses another one and a type outside of a Subject/Action folder, and accepts names that share a
   prefix; that an update of the template does not bring back the example feature the app removed;
   and that each value of a hidden question that is not implemented yet, and a port out of range,
@@ -42,6 +43,14 @@ function Get-FreePort {
   $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
   $listener.Start()
   try { $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+}
+
+# The build writes backend/openapi.json: it must be the file the template ships, byte for byte.
+function Assert-OpenApiUnchanged([string] $Shipped) {
+  if ((Get-Content -LiteralPath 'openapi.json' -Raw) -cne $Shipped) {
+    throw 'the build changed openapi.json: copy the document of a generated project to template/openapi.json.jinja'
+  }
+  Write-Host '    openapi.json unchanged by the build'
 }
 
 # Starts the API as launch.ps1 does (launch profile: Local environment, port of the template), checks
@@ -81,12 +90,14 @@ try {
   $port = Get-FreePort
   Invoke-Step 'copier copy' {
     copier copy --quiet --defaults --vcs-ref HEAD `
-      --data 'project_name=demo-check' --data "port=$port" `
+      --data 'project_name=demo-check' --data "port=$port" --data 'has_frontend=true' `
       $template $backend
   }
   Push-Location $backend
   try {
+    $shipped = Get-Content -LiteralPath 'openapi.json' -Raw
     Invoke-Step 'build' { dotnet build DemoCheck.slnx --nologo --verbosity quiet }
+    Assert-OpenApiUnchanged $shipped
     Invoke-Step 'format' { dotnet format DemoCheck.slnx --verify-no-changes }
     Invoke-Step 'test' { dotnet test --solution DemoCheck.slnx --no-build }
     Write-Host '  run' -ForegroundColor Cyan
@@ -163,7 +174,9 @@ try {
   $db = Join-Path $pg 'scripts/db.ps1'
   Push-Location $pgBackend
   try {
+    $shipped = Get-Content -LiteralPath 'openapi.json' -Raw
     Invoke-Step 'build' { dotnet build DemoPg.slnx --nologo --verbosity quiet }
+    Assert-OpenApiUnchanged $shipped
     Invoke-Step 'format' { dotnet format DemoPg.slnx --verify-no-changes }
     Invoke-Step 'db migrate' { pwsh -NoProfile -File $db migrate }
     Invoke-Step 'db reset of the test database' { pwsh -NoProfile -File $db reset -Database demo_pg_test }
@@ -250,7 +263,6 @@ try {
 # a port out of range, and an app name too long for the name of its test database.
 Write-Host '== refused values' -ForegroundColor Yellow
 $refused = @(
-  @{ Data = @('has_frontend=true'); Reason = 'front arrive' }
   @{ Data = @('auth=oidc'); Reason = 'Seul auth' }
   @{ Data = @('port=80'); Reason = 'entre 1024 et 65535' }
   @{ Data = @('postgres=true', 'db_port=80'); Reason = 'port de base entre 1024 et 65535' }

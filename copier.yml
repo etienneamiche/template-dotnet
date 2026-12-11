@@ -10,6 +10,9 @@ _templates_suffix: .jinja
 _skip_if_exists:
   - src/*.Api/Program.cs
   - src/*.Api/appsettings*.json
+  # Écrit par le build de l'API (Microsoft.Extensions.ApiDescription.Server) : le template n'en livre
+  # que la première version, celle de l'exemple.
+  - openapi.json
 
 project_name:
   type: str
@@ -32,11 +35,12 @@ namespace:
 
 # Questions cachées : les briques se parlent par elles (cadrage §3). new-project.ps1 les passe
 # par --data ; seules les valeurs ci-dessous sont implémentées pour l'instant.
+# Le back ne dépend pas de has_frontend : le front lit openapi.json et passe, en local, par le proxy
+# de développement de Vite vers /api, sans CORS.
 has_frontend:
   type: bool
   default: false
   when: false
-  validator: "{% if has_frontend %}Le back relié à un front arrive à l'étape OpenAPI de la phase 6.{% endif %}"
 
 postgres:
   type: bool
