@@ -12,6 +12,7 @@ public static class SendMessageEndpoint
     public static RouteHandlerBuilder MapSendMessage(this IEndpointRouteBuilder routes) =>
         routes.MapPost("/contact/messages", {% if postgres %}SendAsync{% else %}Send{% endif %})
             .WithName("SendMessage")
+            .WithTags("Contact")
             .WithSummary("Envoie un message de contact")
             // The success comes from the return type; the status of a planned case is declared here.
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity);

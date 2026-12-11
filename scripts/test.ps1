@@ -5,9 +5,10 @@
 .DESCRIPTION
   copier copy into a temporary folder (with the uncommitted changes of this repository), then build,
   dotnet format, tests, and a real run of the API in the Local environment: /healthz, the OpenAPI
-  document and Scalar must answer. Then checks that the architecture test refuses an action that
+  document and Scalar must answer. The shipped openapi.json is removed before the build, which must
+  write it again, equal byte for byte to the shipped one, in both variants. demo-check is generated with has_frontend=true. Then checks that the architecture test refuses an action that
   uses another one and a type outside of a Subject/Action folder, and accepts names that share a
-  prefix; that an update of the template does not bring back the example feature the app removed;
+  prefix; that an update of the template does not bring back the example feature the app removed, and keeps the openapi.json written by the app;
   and that each value of a hidden question that is not implemented yet, and a port out of range,
   are refused. The postgres scenario generates a project with postgres=true and runs it against a real
   local Postgres (Docker), through scripts/db.ps1 of the harness: migrations, tests on the test
@@ -42,6 +43,20 @@ function Get-FreePort {
   $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
   $listener.Start()
   try { $listener.LocalEndpoint.Port } finally { $listener.Stop() }
+}
+
+# The build writes backend/openapi.json: the shipped file is removed before the build, which must write it
+# again, byte for byte (encoding, line endings and final newline included).
+function Invoke-BuildWritingOpenApi([string] $Solution) {
+  $file = Join-Path (Get-Location).Path 'openapi.json'
+  $shipped = [IO.File]::ReadAllBytes($file)
+  Remove-Item -LiteralPath $file
+  Invoke-Step 'build' { dotnet build $Solution --nologo --verbosity quiet }
+  if (-not (Test-Path -LiteralPath $file)) { throw 'the build did not write openapi.json' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String($shipped)) {
+    throw 'the build wrote another openapi.json: copy the document of a generated project to template/openapi.json.jinja'
+  }
+  Write-Host '    openapi.json written again by the build, equal to the shipped one'
 }
 
 # Starts the API as launch.ps1 does (launch profile: Local environment, port of the template), checks
@@ -81,12 +96,12 @@ try {
   $port = Get-FreePort
   Invoke-Step 'copier copy' {
     copier copy --quiet --defaults --vcs-ref HEAD `
-      --data 'project_name=demo-check' --data "port=$port" `
+      --data 'project_name=demo-check' --data "port=$port" --data 'has_frontend=true' `
       $template $backend
   }
   Push-Location $backend
   try {
-    Invoke-Step 'build' { dotnet build DemoCheck.slnx --nologo --verbosity quiet }
+    Invoke-BuildWritingOpenApi 'DemoCheck.slnx'
     Invoke-Step 'format' { dotnet format DemoCheck.slnx --verify-no-changes }
     Invoke-Step 'test' { dotnet test --solution DemoCheck.slnx --no-build }
     Write-Host '  run' -ForegroundColor Cyan
@@ -163,7 +178,7 @@ try {
   $db = Join-Path $pg 'scripts/db.ps1'
   Push-Location $pgBackend
   try {
-    Invoke-Step 'build' { dotnet build DemoPg.slnx --nologo --verbosity quiet }
+    Invoke-BuildWritingOpenApi 'DemoPg.slnx'
     Invoke-Step 'format' { dotnet format DemoPg.slnx --verify-no-changes }
     Invoke-Step 'db migrate' { pwsh -NoProfile -File $db migrate }
     Invoke-Step 'db reset of the test database' { pwsh -NoProfile -File $db reset -Database demo_pg_test }
@@ -193,7 +208,7 @@ try {
 }
 
 # An update of the template keeps what the app did: the example feature, once replaced by the app's
-# own feature, does not come back. The template is committed as is (uncommitted changes included) in
+# own feature, does not come back, and the openapi.json written by the build of the app stays. The template is committed as is (uncommitted changes included) in
 # a temporary clone, as two versions, to update from the first to the second.
 Write-Host '== update' -ForegroundColor Yellow
 try {
@@ -209,9 +224,11 @@ try {
     git -C $clone add -- copier.yml template
     git -C $clone @git commit --quiet --allow-empty -m 'check: first version'
     git -C $clone tag v0.0.1
-    # The second version changes the example, as a real evolution of the template would.
+    # The second version changes the example and its OpenAPI document, as a real evolution of the template would.
     Get-ChildItem (Join-Path $clone 'template') -Recurse -File -Filter 'SendMessage*.cs.jinja' |
       ForEach-Object { Add-Content -LiteralPath $_.FullName -Value "`n// Changed by the second version." }
+    $document = Join-Path $clone 'template/openapi.json.jinja'
+    Set-Content -LiteralPath $document -Value ((Get-Content -LiteralPath $document -Raw) -replace '"version": "1.0.0"', '"version": "2.0.0"') -NoNewline
     git -C $clone @git commit --quiet --all -m 'check: second version'
     git -C $clone tag v0.0.2
   }
@@ -229,6 +246,10 @@ try {
     (Get-Content -LiteralPath $program) | Where-Object { $_ -notmatch 'SendMessage' } | Set-Content -LiteralPath $program
     New-Item -ItemType Directory -Force 'src/DemoUpdate.Api/Features/Notes/AddNote' | Out-Null
     Set-Content -LiteralPath 'src/DemoUpdate.Api/Features/Notes/AddNote/AddNoteHandler.cs' -Value "namespace DemoUpdate.Api.Features.Notes.AddNote;`n`npublic static class AddNoteHandler`n{`n    public static int Handle() => 1;`n}"
+    # The build of the app writes its own document, without the example route: the update must keep it.
+    Invoke-Step 'build of the app' { dotnet build DemoUpdate.slnx --nologo --verbosity quiet }
+    $document = [IO.File]::ReadAllText((Join-Path (Get-Location).Path 'openapi.json'))
+    if ($document.Contains('/api/contact/messages')) { throw 'the build of the app did not rewrite openapi.json' }
     Invoke-Step 'commit the app' { git -C $app -c core.autocrlf=false add -- .harness backend ; git -C $app @git commit --quiet -m 'app' }
     Invoke-Step 'copier update v0.0.2' {
       copier update --quiet --defaults --vcs-ref v0.0.2 --answers-file .copier-answers.dotnet.yml
@@ -236,6 +257,7 @@ try {
     if (Test-Path 'src/DemoUpdate.Api/Features/Contact') { throw 'the update brought the example feature back' }
     if (Test-Path 'tests/DemoUpdate.Api.Tests/Features/Contact') { throw 'the update brought the example tests back' }
     if (-not (Select-String -LiteralPath '.copier-answers.dotnet.yml' -Pattern '_commit: v0.0.2' -Quiet)) { throw 'the update did not reach v0.0.2' }
+    if ([IO.File]::ReadAllText((Join-Path (Get-Location).Path 'openapi.json')) -cne $document) { throw 'the update replaced the openapi.json of the app' }
     Invoke-Step 'build' { dotnet build DemoUpdate.slnx --nologo --verbosity quiet }
     Invoke-Step 'test' { dotnet test --solution DemoUpdate.slnx --no-build }
   } finally {
@@ -250,7 +272,6 @@ try {
 # a port out of range, and an app name too long for the name of its test database.
 Write-Host '== refused values' -ForegroundColor Yellow
 $refused = @(
-  @{ Data = @('has_frontend=true'); Reason = 'front arrive' }
   @{ Data = @('auth=oidc'); Reason = 'Seul auth' }
   @{ Data = @('port=80'); Reason = 'entre 1024 et 65535' }
   @{ Data = @('postgres=true', 'db_port=80'); Reason = 'port de base entre 1024 et 65535' }
