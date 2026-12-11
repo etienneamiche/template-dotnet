@@ -5,10 +5,10 @@
 .DESCRIPTION
   copier copy into a temporary folder (with the uncommitted changes of this repository), then build,
   dotnet format, tests, and a real run of the API in the Local environment: /healthz, the OpenAPI
-  document and Scalar must answer. The build must leave the shipped openapi.json unchanged, in both
-  variants: the template ships the document its build writes. demo-check is generated with has_frontend=true. Then checks that the architecture test refuses an action that
+  document and Scalar must answer. The shipped openapi.json is removed before the build, which must
+  write it again, equal byte for byte to the shipped one, in both variants. demo-check is generated with has_frontend=true. Then checks that the architecture test refuses an action that
   uses another one and a type outside of a Subject/Action folder, and accepts names that share a
-  prefix; that an update of the template does not bring back the example feature the app removed;
+  prefix; that an update of the template does not bring back the example feature the app removed, and keeps the openapi.json written by the app;
   and that each value of a hidden question that is not implemented yet, and a port out of range,
   are refused. The postgres scenario generates a project with postgres=true and runs it against a real
   local Postgres (Docker), through scripts/db.ps1 of the harness: migrations, tests on the test
@@ -208,7 +208,7 @@ try {
 }
 
 # An update of the template keeps what the app did: the example feature, once replaced by the app's
-# own feature, does not come back. The template is committed as is (uncommitted changes included) in
+# own feature, does not come back, and the openapi.json written by the build of the app stays. The template is committed as is (uncommitted changes included) in
 # a temporary clone, as two versions, to update from the first to the second.
 Write-Host '== update' -ForegroundColor Yellow
 try {
