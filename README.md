@@ -33,7 +33,7 @@ Les questions de liaison relient les briques entre elles ; `services` les passe 
 | `has_frontend` | `false` (défaut) · `true` | Sans effet sur le back : le front lit `openapi.json` et passe, en local, par le proxy de Vite vers `/api` (pas de CORS) |
 | `auth` | `none` | Les autres valeurs sont refusées |
 
-Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `<base>_test`, reste un identifiant Postgres). Ces réponses sont enregistrées dans `.copier-answers.dotnet.yml` : `copier update` les reprend sans `--data`, et rend avec elles l'ancienne et la nouvelle version de sa fusion. Un projet créé avant v0.4.0 ne les a pas : sa première mise à jour doit les repasser, et sa fusion part encore des valeurs par défaut.
+Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `<base>_test`, reste un identifiant Postgres). Ces réponses sont enregistrées dans `.copier-answers.dotnet.yml` : `copier update` les reprend sans `--data`, et rend avec elles l'ancienne et la nouvelle version de sa fusion. Un projet créé avant v0.4.0 ne les a pas. Sans elles, `copier update` reprendrait les valeurs par défaut : un back avec base deviendrait un back sans base. Les repasser par `--data` ne suffit pas : l'ancien rendu de la fusion, fait par une version où elles étaient cachées, part de leurs valeurs par défaut, et chaque fichier de la base est alors en conflit. Avant la première mise à jour, ajouter à la main `has_frontend`, `postgres` et `db_port` (avec `postgres` seulement) au fichier de réponses et committer ; la fusion est alors juste. Le seul conflit est sur le fichier de réponses lui-même : garder le côté « after updating ».
 
 ## Ce qui est généré
 
