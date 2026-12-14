@@ -22,16 +22,18 @@ Plus tard, `copier update -a .copier-answers.dotnet.yml` dans `backend/` reporte
 | `project_name` | minuscules, chiffres, tirets | Préfixe des projets et des espaces de noms, en PascalCase (`facture-pro` → `FacturePro.Api`). Par défaut, le dossier parent |
 | `port` | entier de 1024 à 65535 | Port de l'API en local, dans `launchSettings.json` et les fichiers `.http` (5080 par défaut) |
 
-Les questions cachées relient les briques entre elles ; elles sont passées par `--data` :
+En interactif, garder les valeurs par défaut des questions de liaison (`has_frontend`, `postgres`, `db_port`, `auth`) : un back relié à un front ou à une base se crée par `services`, qui les passe par `--data`.
 
-| Question cachée | Valeurs | Effet |
+Les questions de liaison relient les briques entre elles ; `services` les passe par `--data` :
+
+| Question de liaison | Valeurs | Effet |
 |---|---|---|
 | `postgres` | `false` (défaut) · `true` | Une base Postgres locale, ses migrations SQL et son code EF généré (voir « Avec `postgres` ») |
 | `db_port` | entier de 1024 à 65535 | Port de Postgres en local, publié sur 127.0.0.1 (5432 par défaut) ; avec `postgres` seulement |
 | `has_frontend` | `false` (défaut) · `true` | Sans effet sur le back : le front lit `openapi.json` et passe, en local, par le proxy de Vite vers `/api` (pas de CORS) |
 | `auth` | `none` | Les autres valeurs sont refusées |
 
-Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `<base>_test`, reste un identifiant Postgres). Copier ne mémorise pas ces réponses : `copier update` les reprend de `--data`, sinon de leur valeur par défaut. Une mise à jour d'une app qui a une base doit donc repasser `postgres=true` et son `db_port`.
+Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `<base>_test`, reste un identifiant Postgres). Ces réponses sont enregistrées dans `.copier-answers.dotnet.yml` : `copier update` les reprend sans `--data`, et rend avec elles l'ancienne et la nouvelle version de sa fusion. Un projet créé avant v0.4.0 ne les a pas. L'ancien rendu de la fusion ne lit que le fichier de réponses : sans elles, il part de leurs valeurs par défaut. Une mise à jour sans elles enregistrerait `postgres: false` et `has_frontend: false` sans rien signaler, et les mises à jour suivantes ne feraient plus évoluer la partie base. Les repasser par `--data` seulement ne suffit pas non plus : l'ancien rendu reste sans base, et les fichiers de la base peuvent tous être en conflit. Avant la première mise à jour, les insérer donc à la main dans le fichier de réponses, à la place où Copier les écrit : les clés en `_` restent en tête, puis `auth: none`, `db_port` (avec `postgres` seulement) et `has_frontend` avant `port`, et `postgres` entre `port` et `project_name`. Puis committer : la fusion est alors juste. Si un conflit apparaît sur le fichier de réponses, garder le côté « after updating ».
 
 ## Ce qui est généré
 
@@ -112,6 +114,6 @@ En local, OpenAPI est sur `/openapi/v1.json` et Scalar sur `/scalar/` ; `/health
 pwsh -NoProfile -File scripts/test.ps1
 ```
 
-`scripts/test.ps1` génère un projet dans un dossier temporaire, avec les changements non commités, puis lance build, format, tests et l'API elle-même (`/healthz`, OpenAPI, Scalar). Le build doit laisser `openapi.json` identique au fichier livré, avec et sans `postgres`. Il vérifie aussi que le test d'architecture refuse une action qui en utilise une autre et un type rangé hors d'un dossier `<Sujet>/<Action>/`, sans refuser deux noms au même début (`Contact`, `ContactAdmin`) ; qu'une mise à jour du template ne ramène pas l'exemple qu'une app a remplacé ; et que chaque valeur non implémentée des questions cachées, comme un port hors limites, est refusée.
+`scripts/test.ps1` génère un projet dans un dossier temporaire, avec les changements non commités, puis lance build, format, tests et l'API elle-même (`/healthz`, OpenAPI, Scalar). Le build doit laisser `openapi.json` identique au fichier livré, avec et sans `postgres`. Il vérifie aussi que le test d'architecture refuse une action qui en utilise une autre et un type rangé hors d'un dossier `<Sujet>/<Action>/`, sans refuser deux noms au même début (`Contact`, `ContactAdmin`) ; qu'une mise à jour du template ne ramène pas l'exemple qu'une app a remplacé ; qu'un changement du template dans la variante `postgres` arrive par `copier update` sans `--data`, son `db_port` gardé ; et que chaque valeur non implémentée des questions de liaison, comme un port hors limites, est refusée.
 
 Le scénario `postgres` demande Docker et le harness voisin (`../harness`, ou `-Harness`), dont il prend `scripts/db.ps1`. Il génère un projet avec `postgres=true`, le migre par le migrateur commun, recrée la base de test, lance build, format et tests, vérifie que le code EF livré est celui que produit le scaffold, puis lance l'API et attend 200 sur `/ready`. Il supprime ensuite sa base (`docker compose down --volumes`).

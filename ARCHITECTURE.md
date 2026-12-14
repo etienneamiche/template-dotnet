@@ -6,7 +6,7 @@ Un template Copier : `copier copy` écrit dans le `backend/` d'un projet harness
 
 | Élément | Rôle |
 |---|---|
-| `copier.yml` | Questions (`project_name`, `port`), préfixe calculé (`namespace`), questions cachées (`has_frontend`, `postgres`, `db_port`, `auth`) et leurs refus, nom de base calculé (`db_name`), fichiers jamais écrasés (`_skip_if_exists` : `Program.cs`, `appsettings*.json`, `openapi.json`) |
+| `copier.yml` | Questions (`project_name`, `port`), préfixe calculé (`namespace`), questions de liaison enregistrées (`has_frontend`, `postgres`, `db_port`, `auth`) et leurs refus, nom de base calculé (`db_name`), fichiers jamais écrasés (`_skip_if_exists` : `Program.cs`, `appsettings*.json`, `openapi.json`) |
 | `template/` | Le contenu copié ; un fichier en `.jinja` reçoit les réponses, les autres sont copiés tels quels. Les dossiers `{{ namespace }}.*` prennent le nom de l'app |
 | `scripts/test.ps1` | Génère un projet dans un dossier temporaire, y lance tous les contrôles et l'API ; essaie le test d'architecture et une mise à jour du template ; avec `postgres`, contre un vrai Postgres (Docker) et le `db.ps1` du harness |
 
