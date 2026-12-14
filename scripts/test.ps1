@@ -9,8 +9,9 @@
   write it again, equal byte for byte to the shipped one, in both variants. demo-check is generated with has_frontend=true. Then checks that the architecture test refuses an action that
   uses another one and a type outside of a Subject/Action folder, and accepts names that share a
   prefix; that an update of the template does not bring back the example feature the app removed, and keeps the openapi.json written by the app;
-  and that each value of a hidden question that is not implemented yet, and a port out of range,
-  are refused. The postgres scenario generates a project with postgres=true and runs it against a real
+  that the answers linking the back to the front and to its database are recorded, so that a change of
+  compose.yaml reaches an app with a database updated without --data; and that each value of these
+  questions that is not implemented yet, and a port out of range, are refused. The postgres scenario generates a project with postgres=true and runs it against a real
   local Postgres (Docker), through scripts/db.ps1 of the harness: migrations, tests on the test
   database, the shipped EF code equal to the scaffold, and /ready in a real run. The dotnet module of the harness gives the generated project its analyzer config.
   MarbleStudio.Hosting comes from nuget.org, at the version the template declares.
@@ -227,6 +228,8 @@ try {
     # The second version changes the example and its OpenAPI document, as a real evolution of the template would.
     Get-ChildItem (Join-Path $clone 'template') -Recurse -File -Filter 'SendMessage*.cs.jinja' |
       ForEach-Object { Add-Content -LiteralPath $_.FullName -Value "`n// Changed by the second version." }
+    # And compose.yaml, which only exists with postgres: the update of an app with a database must bring it.
+    Add-Content -LiteralPath (Join-Path $clone 'template/{% if postgres %}compose.yaml{% endif %}.jinja') -Value '# Changed by the second version.'
     $document = Join-Path $clone 'template/openapi.json.jinja'
     Set-Content -LiteralPath $document -Value ((Get-Content -LiteralPath $document -Raw) -replace '"version": "1.0.0"', '"version": "2.0.0"') -NoNewline
     git -C $clone @git commit --quiet --all -m 'check: second version'
@@ -263,6 +266,32 @@ try {
   } finally {
     Pop-Location
   }
+  # The answers linking the back to the front and to its database are recorded, not hidden: copier update
+  # renders the old and the new version of its merge with them, so the change of compose.yaml reaches
+  # an app with a database updated without --data.
+  $pgApp = Join-Path $root 'demo-update-pg'
+  if (Test-Path $pgApp) { Remove-Item -Recurse -Force $pgApp }
+  Invoke-Step 'git init (app with a database)' { git init --quiet $pgApp }
+  Invoke-Step 'copier copy v0.0.1 with postgres' {
+    copier copy --quiet --defaults --vcs-ref v0.0.1 --data 'project_name=demo-update-pg' `
+      --data 'has_frontend=true' --data 'postgres=true' --data 'db_port=5299' $clone (Join-Path $pgApp 'backend')
+  }
+  $pgBackend = Join-Path $pgApp 'backend'
+  $answers = Get-Content -LiteralPath (Join-Path $pgBackend '.copier-answers.dotnet.yml') -Raw
+  foreach ($answer in 'has_frontend: true', 'postgres: true', 'db_port: 5299', 'auth: none') {
+    if (-not $answers.Contains($answer)) { throw "the answers file does not record $answer" }
+  }
+  Invoke-Step 'commit the app with a database' { git -C $pgApp -c core.autocrlf=false add -- backend ; git -C $pgApp @git commit --quiet -m 'app' }
+  Invoke-Step 'copier update v0.0.2 without --data' {
+    Push-Location $pgBackend
+    try { copier update --quiet --defaults --conflict inline --vcs-ref v0.0.2 --answers-file .copier-answers.dotnet.yml }
+    finally { Pop-Location }
+  }
+  $compose = Get-Content -LiteralPath (Join-Path $pgBackend 'compose.yaml') -Raw
+  if ($compose.Contains('<<<<<<<')) { throw 'the update marked a conflict in compose.yaml' }
+  if (-not $compose.Contains('# Changed by the second version.')) { throw 'the change of compose.yaml did not reach the app: are the answers still hidden?' }
+  if (-not $compose.Contains('127.0.0.1:5299:5432')) { throw 'the update lost the port of the database' }
+  Write-Host '    the change of compose.yaml reached the app with a database, port kept'
   Write-Host '  ok' -ForegroundColor Green
 } catch {
   Write-Host "  $_" -ForegroundColor Red
@@ -275,7 +304,7 @@ $refused = @(
   @{ Data = @('auth=oidc'); Reason = 'Seul auth' }
   @{ Data = @('port=80'); Reason = 'entre 1024 et 65535' }
   @{ Data = @('postgres=true', 'db_port=80'); Reason = 'port de base entre 1024 et 65535' }
-  @{ Data = @('postgres=true', "project_name=a$('b' * 58)"); Reason = '58 caractères au plus' }
+  @{ Data = @('postgres=true', "project_name=a$('b' * 58)"); Reason = "le nom de l'app fait 58" }
 )
 foreach ($case in $refused) {
   $target = Join-Path $root 'refused'

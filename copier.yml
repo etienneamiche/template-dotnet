@@ -33,27 +33,31 @@ namespace:
   default: "{{ project_name.split('-') | map('capitalize') | join }}"
   when: false
 
-# Questions cachées : les briques se parlent par elles (cadrage §3). new-project.ps1 les passe
-# par --data ; seules les valeurs ci-dessous sont implémentées pour l'instant.
+# Les briques se parlent par ces questions (cadrage §3) : services les passe par --data, à la création
+# comme à chaque mise à jour. Elles sont enregistrées dans le fichier de réponses, et non cachées
+# (when: false) : Copier rendrait sinon l'ancienne et la nouvelle version de sa fusion avec leurs valeurs
+# par défaut, et une mise à jour d'un back avec base perdrait des changements sans signal.
+# Seules les valeurs ci-dessous sont implémentées pour l'instant.
 # Le back ne dépend pas de has_frontend : le front lit openapi.json et passe, en local, par le proxy
 # de développement de Vite vers /api, sans CORS.
 has_frontend:
   type: bool
+  help: Un front est-il relié à ce back ? (répondu par services)
   default: false
-  when: false
 
 postgres:
   type: bool
+  help: Base Postgres locale, migrée par le migrateur commun (répondu par services)
   default: false
-  when: false
   # La base de test, <base>_test, doit rester un identifiant Postgres (63 caractères au plus).
   validator: "{% if postgres and project_name | length > 58 %}Avec postgres, le nom de l'app fait 58 caractères au plus.{% endif %}"
 
 # Port de Postgres en local (option postgres), publié sur 127.0.0.1 : new-project.ps1 le passe par --data.
 db_port:
   type: int
+  help: Port de Postgres en local (répondu par services)
   default: 5432
-  when: false
+  when: "{{ postgres }}"
   validator: "{% if db_port < 1024 or db_port > 65535 %}Un port de base entre 1024 et 65535.{% endif %}"
 
 # Nom de la base locale, déduit du nom de l'app : facture-pro → facture_pro.
@@ -64,6 +68,6 @@ db_name:
 
 auth:
   type: str
+  help: Authentification (répondu par services)
   default: none
-  when: false
   validator: "{% if auth != 'none' %}Seul auth: none est implémenté.{% endif %}"
