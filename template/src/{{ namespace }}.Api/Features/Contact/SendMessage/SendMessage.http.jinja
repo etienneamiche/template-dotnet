@@ -36,3 +36,18 @@ Content-Type: application/json
   "message": "Voir https://example.com pour le détail.",
   "consent": true
 }
+{%- if auth != 'none' %}
+
+### Forbidden: 403, Bob has no role (local directory, appsettings.Local.json)
+POST {% raw %}{{host}}{% endraw %}/api/contact/messages
+Content-Type: application/json
+X-Impersonate-User: bob
+
+{
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "subject": "Idea",
+  "message": "Une idée pour la prochaine version.",
+  "consent": true
+}
+{%- endif %}

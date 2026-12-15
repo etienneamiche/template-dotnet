@@ -37,7 +37,6 @@ namespace:
 # comme à chaque mise à jour. Elles sont enregistrées dans le fichier de réponses, et non cachées
 # (when: false) : Copier rendrait sinon l'ancienne et la nouvelle version de sa fusion avec leurs valeurs
 # par défaut, et une mise à jour d'un back avec base perdrait des changements sans signal.
-# Seules les valeurs ci-dessous sont implémentées pour l'instant.
 # Le back ne dépend pas de has_frontend : le front lit openapi.json et passe, en local, par le proxy
 # de développement de Vite vers /api, sans CORS.
 has_frontend:
@@ -69,5 +68,10 @@ db_name:
 auth:
   type: str
   help: Authentification (répondu par services)
+  choices:
+    - none
+    - forward-auth
+    - oidc
   default: none
-  validator: "{% if auth != 'none' %}Seul auth: none est implémenté.{% endif %}"
+  # Le nom de l'app préfixe ses groupes Authentik : MarbleStudio.Hosting refuse un tiret final ou doublé.
+  validator: "{% if auth != 'none' and not (project_name | regex_search('^[a-z0-9]+(-[a-z0-9]+)*$')) %}Avec auth, le nom de l'app n'a ni tiret final ni tirets doublés.{% endif %}"

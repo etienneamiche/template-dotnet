@@ -5,7 +5,7 @@ using {{ namespace }}.Api.Features.Contact.SendMessage;
 using {{ namespace }}.Data.Generated;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-{%- else %}
+{%- elif auth == 'none' %}
 using Microsoft.AspNetCore.Mvc.Testing;
 {%- endif %}
 using Shouldly;
@@ -15,12 +15,14 @@ namespace {{ namespace }}.Api.Tests.Features.Contact;
 {% if postgres -%}
 /// <summary>Against the test database (see <see cref="ApiFactory"/>).</summary>
 public sealed class SendMessageTests(ApiFactory factory) : IClassFixture<ApiFactory>
+{%- elif auth != 'none' -%}
+public sealed class SendMessageTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {%- else -%}
 public sealed class SendMessageTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
 {%- endif %}
 {
     private const string Route = "/api/contact/messages";
-    private readonly HttpClient _client = factory.CreateClient();
+    private readonly HttpClient _client = factory.{% if auth != 'none' %}CreateClientAs("membre"){% else %}CreateClient(){% endif %};
 
     private static object Message(string message = "Une idée pour la prochaine version.") => new
     {
@@ -122,13 +124,32 @@ public sealed class SendMessageTests(WebApplicationFactory<Program> factory) : I
         response.Content.Headers.ContentType?.MediaType.ShouldBe("application/problem+json");
     }
 
+{%- if auth != 'none' %}
+
+    [Fact]
+    public async Task Send_WhenAnonymous_Returns401()
+    {
+        var response = await factory.CreateClient().PostAsJsonAsync(Route, Message(), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task Send_WithoutThePermission_Returns403()
+    {
+        var response = await factory.CreateClientAs().PostAsJsonAsync(Route, Message(), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
+    }
+{%- endif %}
+
     [Fact]
     public async Task OpenApi_DescribesEveryStatusOfTheRoute()
     {
         var document = await _client.GetFromJsonAsync<JsonElement>("/openapi/v1.json", TestContext.Current.CancellationToken);
 
         var responses = document.GetProperty("paths").GetProperty(Route).GetProperty("post").GetProperty("responses");
-        foreach (var status in new[] { "200", "400", "422" })
+        foreach (var status in new[] { "200", "400", {% if auth != 'none' %}"401", "403", {% endif %}"422" })
         {
             responses.TryGetProperty(status, out _).ShouldBeTrue($"{status} absent de {responses}");
         }

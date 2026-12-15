@@ -1,0 +1,17 @@
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*"
+{%- if auth != 'none' %},
+  "MarbleStudio": {
+    "Auth": {
+      "Mode": "{{ 'Oidc' if auth == 'oidc' else 'ForwardAuth' }}",
+      "Application": "{{ project_name }}"
+    }
+  }
+{%- endif %}
+}
