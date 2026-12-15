@@ -1,5 +1,11 @@
+{% if auth != 'none' -%}
+using {{ namespace }}.Api.Shared;
+{% endif -%}
 {% if postgres -%}
 using {{ namespace }}.Data.Generated;
+{% endif -%}
+{% if auth != 'none' -%}
+using MarbleStudio.Hosting.Authentication;
 {% endif -%}
 using MarbleStudio.Hosting.Results;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -14,6 +20,9 @@ public static class SendMessageEndpoint
             .WithName("SendMessage")
             .WithTags("Contact")
             .WithSummary("Envoie un message de contact")
+{%- if auth != 'none' %}
+            .RequirePermission(Permissions.Contact.Send)
+{%- endif %}
             // The success comes from the return type; the status of a planned case is declared here.
             .ProducesProblem(StatusCodes.Status422UnprocessableEntity);
 {% if postgres %}

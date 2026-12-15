@@ -5,6 +5,114 @@
     "version": "1.0.0"
   },
   "paths": {
+{%- if auth != 'none' %}
+    "/api/me": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Renvoie l'utilisateur courant et ses permissions",
+        "operationId": "GetCurrentUser",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentUserResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Cherche un utilisateur à impersonner",
+        "operationId": "SearchUsers",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Not Implemented",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+{%- endif %}
     "/api/contact/messages": {
       "post": {
         "tags": [
@@ -43,6 +151,28 @@
               }
             }
           },
+{%- if auth != 'none' %}
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+{%- endif %}
           "422": {
             "description": "Unprocessable Entity",
             "content": {
@@ -65,6 +195,56 @@
           "Idea",
           "Bug"
         ]
+{%- if auth != 'none' %}
+      },
+      "CurrentUserResponse": {
+        "required": [
+          "id",
+          "name",
+          "email",
+          "roles",
+          "permissions",
+          "impersonatedBy"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "impersonatedBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserSummary"
+              }
+            ]
+          }
+        },
+        "description": "The current user as the front reads it (`GET /me` under the API group of the app, `/api/me` by\nconvention): the effective user, with sorted roles and permissions, and ImpersonatedBy,\nthe signed-in user while it impersonates the effective one, null otherwise."
+{%- endif %}
       },
       "HttpValidationProblemDetails": {
         "type": "object",
@@ -194,12 +374,42 @@
             "format": "date-time"
           }
         }
+{%- if auth != 'none' %}
+      },
+      "UserSummary": {
+        "required": [
+          "id",
+          "name",
+          "email"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        },
+        "description": "A user as the front lists it: the directory search and the real user of an impersonation."
+{%- endif %}
       }
     }
   },
   "tags": [
     {
       "name": "Contact"
+{%- if auth != 'none' %}
+    },
+    {
+      "name": "Users"
+{%- endif %}
     }
   ]
 }

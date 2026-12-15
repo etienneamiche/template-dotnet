@@ -1,11 +1,22 @@
 using {{ namespace }}.Api.Features.Contact.SendMessage;
-{%- if postgres %}
+{%- if postgres or auth != 'none' %}
 using {{ namespace }}.Api.Shared;
 {%- endif %}
 using MarbleStudio.Hosting;
+{%- if auth != 'none' %}
+using MarbleStudio.Hosting.Authentication;
+{%- endif %}
 
 var builder = WebApplication.CreateBuilder(args);
+{%- if auth == 'none' %}
 builder.AddMarbleStudioDefaults();
+{%- else %}
+// Every route requires a signed-in user, unless it allows anonymous access.
+builder.AddMarbleStudioDefaults(options => options.UseAuthentication(Permissions.Grant));
+{%- if auth == 'oidc' %}
+builder.UseBuildTimeAuthentication();
+{%- endif %}
+{%- endif %}
 {%- if postgres %}
 builder.AddDatabase();
 {%- endif %}
@@ -16,6 +27,11 @@ app.UseMarbleStudioDefaults();
 
 // Every route of the app lives in this group: its requests are validated by FluentValidation.
 var api = app.MapGroup("/api").WithFluentValidation();
+{%- if auth != 'none' %}
+api.ProducesAuthProblems();
+api.MapCurrentUser().WithTags("Users").WithSummary("Renvoie l'utilisateur courant et ses permissions");
+api.MapUserDirectory().WithTags("Users").WithSummary("Cherche un utilisateur à impersonner");
+{%- endif %}
 api.MapSendMessage();
 
 app.Run();

@@ -11,7 +11,9 @@
   prefix; that an update of the template does not bring back the example feature the app removed, and keeps the openapi.json written by the app;
   that the answers linking the back to the front and to its database are recorded, so that a change of
   compose.yaml reaches an app with a database updated without --data; and that each value of these
-  questions that is not implemented yet, and a port out of range, are refused. The postgres scenario generates a project with postgres=true and runs it against a real
+  questions that is not implemented yet, a port out of range, and an app name that cannot prefix the
+  Authentik groups with auth, are refused. The auth scenario runs the same checks with each value of auth, as the
+  fictitious user of the Local environment. The postgres scenario, with and without auth, generates a project with postgres=true and runs it against a real
   local Postgres (Docker), through scripts/db.ps1 of the harness: migrations, tests on the test
   database, the shipped EF code equal to the scaffold, and /ready in a real run. The dotnet module of the harness gives the generated project its analyzer config.
   MarbleStudio.Hosting comes from nuget.org, at the version the template declares.
@@ -152,59 +154,110 @@ try {
   $failed += 'demo-check'
 }
 
+# The auth option, with each of its values: the same checks as demo-check, then a real run as the fictitious user
+# of appsettings.Local.json. The build writes openapi.json without the Authority and the Audience that Oidc requires.
+foreach ($auth in 'forward-auth', 'oidc') {
+  Write-Host "== auth: $auth" -ForegroundColor Yellow
+  # One folder per value: Windows may still hold the executable of the previous run.
+  $authProject = Join-Path $root "demo-auth-$auth"
+  try {
+    if (Test-Path $authProject) { Remove-Item -Recurse -Force $authProject }
+    New-Item -ItemType Directory -Force (Join-Path $authProject '.harness/modules/dotnet') | Out-Null
+    Copy-Item -LiteralPath $module (Join-Path $authProject '.harness/modules/dotnet/analyzers.globalconfig')
+    Invoke-Step 'git init' { git init --quiet $authProject }
+    $port = Get-FreePort
+    Invoke-Step 'copier copy' {
+      copier copy --quiet --defaults --vcs-ref HEAD `
+        --data 'project_name=demo-auth' --data "port=$port" --data "auth=$auth" `
+        $template (Join-Path $authProject 'backend')
+    }
+    Push-Location (Join-Path $authProject 'backend')
+    try {
+      Invoke-BuildWritingOpenApi 'DemoAuth.slnx'
+      Invoke-Step 'format' { dotnet format DemoAuth.slnx --verify-no-changes }
+      Invoke-Step 'test' { dotnet test --solution DemoAuth.slnx --no-build }
+      # An update that changes the auth answer leaves appsettings.json as it is: the generated tests must refuse
+      # the mode of the other value.
+      Write-Host '  the tests refuse the mode of the other value' -ForegroundColor Cyan
+      $settings = Join-Path (Get-Location).Path 'src/DemoAuth.Api/appsettings.json'
+      $shippedSettings = [IO.File]::ReadAllText($settings)
+      $mode, $other = if ($auth -eq 'oidc') { 'Oidc', 'ForwardAuth' } else { 'ForwardAuth', 'Oidc' }
+      if (-not $shippedSettings.Contains("""Mode"": ""$mode""")) { throw "appsettings.json does not have the mode $mode" }
+      try {
+        [IO.File]::WriteAllText($settings, $shippedSettings.Replace("""Mode"": ""$mode""", """Mode"": ""$other"""))
+        $output = dotnet test --solution DemoAuth.slnx --no-build 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $output -notmatch 'Mode_IsTheOneOfTheAuthAnswer') { throw "the tests accepted the mode $other with auth: $auth" }
+      } finally {
+        [IO.File]::WriteAllText($settings, $shippedSettings)
+      }
+      Write-Host '  run' -ForegroundColor Cyan
+      Test-Run -Api 'src/DemoAuth.Api' -Port $port -Paths '/api/me', '/api/users', '/openapi/v1.json' -ProcessName 'DemoAuth.Api'
+    } finally {
+      Pop-Location
+    }
+    Write-Host '  ok' -ForegroundColor Green
+  } catch {
+    Write-Host "  $_" -ForegroundColor Red
+    $failed += "auth: $auth"
+  }
+}
+
 # The postgres option, against a real local Postgres (Docker): migrations by the shared migrator through
 # scripts/db.ps1 of the harness, integration tests on the test database, the EF code of the template equal
-# to what the scaffold generates, and /ready answering on the database in a real run.
-Write-Host '== postgres' -ForegroundColor Yellow
-$pg = Join-Path $root 'demo-pg'
-$pgBackend = Join-Path $pg 'backend'
-$compose = Join-Path $pgBackend 'compose.yaml'
-try {
-  if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'docker is required for the postgres scenario (Docker Desktop).' }
-  $dbScript = Join-Path $Harness "template/{% if kind in ['app', 'game', 'sandbox', 'libs'] and ('react' in modules or 'dotnet' in modules) %}scripts{% endif %}/{% if kind in ['app', 'game', 'sandbox'] and 'dotnet' in modules %}db.ps1{% endif %}"
-  if (-not (Test-Path -LiteralPath $dbScript)) { throw "db.ps1 of the harness not found: $dbScript" }
-  if (Test-Path $pg) { Remove-Item -Recurse -Force $pg }
-  New-Item -ItemType Directory -Force (Join-Path $pg '.harness/modules/dotnet'), (Join-Path $pg 'scripts') | Out-Null
-  Copy-Item -LiteralPath $module (Join-Path $pg '.harness/modules/dotnet/analyzers.globalconfig')
-  Copy-Item -LiteralPath $dbScript (Join-Path $pg 'scripts/db.ps1')
-  Invoke-Step 'git init' { git init --quiet $pg }
-
-  $port = Get-FreePort
-  $dbPort = Get-FreePort
-  Invoke-Step 'copier copy' {
-    copier copy --quiet --defaults --vcs-ref HEAD `
-      --data 'project_name=demo-pg' --data "port=$port" --data 'postgres=true' --data "db_port=$dbPort" `
-      $template $pgBackend
-  }
-  $db = Join-Path $pg 'scripts/db.ps1'
-  Push-Location $pgBackend
+# to what the scaffold generates, and /ready answering on the database in a real run. With and without auth,
+# whose tests share the factory of the test database.
+foreach ($auth in 'none', 'oidc') {
+  Write-Host "== postgres, auth: $auth" -ForegroundColor Yellow
+  $pg = Join-Path $root "demo-pg-$auth"
+  $pgBackend = Join-Path $pg 'backend'
+  $compose = Join-Path $pgBackend 'compose.yaml'
   try {
-    Invoke-BuildWritingOpenApi 'DemoPg.slnx'
-    Invoke-Step 'format' { dotnet format DemoPg.slnx --verify-no-changes }
-    Invoke-Step 'db migrate' { pwsh -NoProfile -File $db migrate }
-    Invoke-Step 'db reset of the test database' { pwsh -NoProfile -File $db reset -Database demo_pg_test }
-    Invoke-Step 'test' { dotnet test --solution DemoPg.slnx --no-build }
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { throw 'docker is required for the postgres scenario (Docker Desktop).' }
+    $dbScript = Join-Path $Harness "template/{% if kind in ['app', 'game', 'sandbox', 'libs'] and ('react' in modules or 'dotnet' in modules) %}scripts{% endif %}/{% if kind in ['app', 'game', 'sandbox'] and 'dotnet' in modules %}db.ps1{% endif %}"
+    if (-not (Test-Path -LiteralPath $dbScript)) { throw "db.ps1 of the harness not found: $dbScript" }
+    if (Test-Path $pg) { Remove-Item -Recurse -Force $pg }
+    New-Item -ItemType Directory -Force (Join-Path $pg '.harness/modules/dotnet'), (Join-Path $pg 'scripts') | Out-Null
+    Copy-Item -LiteralPath $module (Join-Path $pg '.harness/modules/dotnet/analyzers.globalconfig')
+    Copy-Item -LiteralPath $dbScript (Join-Path $pg 'scripts/db.ps1')
+    Invoke-Step 'git init' { git init --quiet $pg }
 
-    # The EF code shipped by the template is what the scaffold generates from the first migration.
-    $generated = 'src/DemoPg.Data/Generated'
-    $read = { Get-ChildItem $generated -Filter *.cs | Sort-Object Name | ForEach-Object { $_.Name; (Get-Content $_.FullName -Raw) -replace "`r`n", "`n" } }
-    $shipped = (& $read) -join "`n"
-    Invoke-Step 'db scaffold' { pwsh -NoProfile -File $db scaffold }
-    if (((& $read) -join "`n") -cne $shipped) { throw "the EF code of the template differs from the scaffold of its migrations ($generated)" }
-    Write-Host '    Generated/ equals the scaffold'
+    $port = Get-FreePort
+    $dbPort = Get-FreePort
+    Invoke-Step 'copier copy' {
+      copier copy --quiet --defaults --vcs-ref HEAD `
+        --data 'project_name=demo-pg' --data "port=$port" --data 'postgres=true' --data "db_port=$dbPort" --data "auth=$auth" `
+        $template $pgBackend
+    }
+    $db = Join-Path $pg 'scripts/db.ps1'
+    Push-Location $pgBackend
+    try {
+      Invoke-BuildWritingOpenApi 'DemoPg.slnx'
+      Invoke-Step 'format' { dotnet format DemoPg.slnx --verify-no-changes }
+      Invoke-Step 'db migrate' { pwsh -NoProfile -File $db migrate }
+      Invoke-Step 'db reset of the test database' { pwsh -NoProfile -File $db reset -Database demo_pg_test }
+      Invoke-Step 'test' { dotnet test --solution DemoPg.slnx --no-build }
 
-    Write-Host '  run' -ForegroundColor Cyan
-    Test-Run -Api 'src/DemoPg.Api' -Port $port -Paths '/ready', '/openapi/v1.json' -ProcessName 'DemoPg.Api'
+      # The EF code shipped by the template is what the scaffold generates from the first migration.
+      $generated = 'src/DemoPg.Data/Generated'
+      $read = { Get-ChildItem $generated -Filter *.cs | Sort-Object Name | ForEach-Object { $_.Name; (Get-Content $_.FullName -Raw) -replace "`r`n", "`n" } }
+      $shipped = (& $read) -join "`n"
+      Invoke-Step 'db scaffold' { pwsh -NoProfile -File $db scaffold }
+      if (((& $read) -join "`n") -cne $shipped) { throw "the EF code of the template differs from the scaffold of its migrations ($generated)" }
+      Write-Host '    Generated/ equals the scaffold'
+
+      Write-Host '  run' -ForegroundColor Cyan
+      Test-Run -Api 'src/DemoPg.Api' -Port $port -Paths '/ready', '/openapi/v1.json' -ProcessName 'DemoPg.Api'
+    } finally {
+      Pop-Location
+    }
+    Write-Host '  ok' -ForegroundColor Green
+  } catch {
+    Write-Host "  $_" -ForegroundColor Red
+    $failed += "postgres, auth: $auth"
   } finally {
-    Pop-Location
-  }
-  Write-Host '  ok' -ForegroundColor Green
-} catch {
-  Write-Host "  $_" -ForegroundColor Red
-  $failed += 'postgres'
-} finally {
-  if ((Test-Path -LiteralPath $compose) -and (Get-Command docker -ErrorAction SilentlyContinue)) {
-    docker compose --file $compose --profile '*' down --volumes 2>&1 | Out-Null
+    if ((Test-Path -LiteralPath $compose) -and (Get-Command docker -ErrorAction SilentlyContinue)) {
+      docker compose --file $compose --profile '*' down --volumes 2>&1 | Out-Null
+    }
   }
 }
 
@@ -301,7 +354,8 @@ try {
 # a port out of range, and an app name too long for the name of its test database.
 Write-Host '== refused values' -ForegroundColor Yellow
 $refused = @(
-  @{ Data = @('auth=oidc'); Reason = 'Seul auth' }
+  @{ Data = @('auth=google'); Reason = 'Invalid choice' }
+  @{ Data = @('auth=oidc', 'project_name=demo--check'); Reason = 'ni tiret final' }
   @{ Data = @('port=80'); Reason = 'entre 1024 et 65535' }
   @{ Data = @('postgres=true', 'db_port=80'); Reason = 'port de base entre 1024 et 65535' }
   @{ Data = @('postgres=true', "project_name=a$('b' * 58)"); Reason = "le nom de l'app fait 58" }

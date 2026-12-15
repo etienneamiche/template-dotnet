@@ -10,4 +10,21 @@
       "Microsoft.AspNetCore": "Information"
     }
   }
+{%- if auth != 'none' %},
+  "MarbleStudio": {
+    "Auth": {
+      "Mode": "Local",
+      "LocalUser": {
+        "Id": "dev",
+        "Name": "Dev Local",
+        "Email": "dev@example.com",
+        "Roles": [ "admin" ]
+      },
+      "LocalDirectory": [
+        { "Id": "alice", "Name": "Alice Martin", "Email": "alice@example.com", "Roles": [ "membre" ] },
+        { "Id": "bob", "Name": "Bob Durand", "Email": "bob@example.com", "Roles": [] }
+      ]
+    }
+  }
+{%- endif %}
 }
