@@ -2,6 +2,8 @@ using System.Net;
 using System.Text.Json;
 using MarbleStudio.Hosting.Authentication;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 
 namespace {{ namespace }}.Api.Tests;
@@ -10,6 +12,19 @@ namespace {{ namespace }}.Api.Tests;
 public sealed class AuthenticationTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// An update of the template never rewrites appsettings.json: if the auth answer changes, this test fails until
+    /// the app follows. An app left in ForwardAuth without the Traefik middleware would trust the headers of any client.
+    /// </summary>
+    [Fact]
+    public void Mode_IsTheOneOfTheAuthAnswer()
+    {
+        var root = factory.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath;
+        var settings = new ConfigurationBuilder().AddJsonFile(Path.Combine(root, "appsettings.json")).Build();
+
+        settings["MarbleStudio:Auth:Mode"].ShouldBe("{{ 'Oidc' if auth == 'oidc' else 'ForwardAuth' }}");
+    }
 
     [Theory]
     [InlineData("/api/me")]

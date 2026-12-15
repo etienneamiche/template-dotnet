@@ -173,12 +173,23 @@ foreach ($auth in 'forward-auth', 'oidc') {
     }
     Push-Location (Join-Path $authProject 'backend')
     try {
-      $mode = (Get-Content -LiteralPath 'src/DemoAuth.Api/appsettings.json' -Raw | ConvertFrom-Json).MarbleStudio.Auth.Mode
-      $expected = @{ 'forward-auth' = 'ForwardAuth'; 'oidc' = 'Oidc' }[$auth]
-      if ($mode -cne $expected) { throw "appsettings.json has the mode $mode instead of $expected" }
       Invoke-BuildWritingOpenApi 'DemoAuth.slnx'
       Invoke-Step 'format' { dotnet format DemoAuth.slnx --verify-no-changes }
       Invoke-Step 'test' { dotnet test --solution DemoAuth.slnx --no-build }
+      # An update that changes the auth answer leaves appsettings.json as it is: the generated tests must refuse
+      # the mode of the other value.
+      Write-Host '  the tests refuse the mode of the other value' -ForegroundColor Cyan
+      $settings = Join-Path (Get-Location).Path 'src/DemoAuth.Api/appsettings.json'
+      $shippedSettings = [IO.File]::ReadAllText($settings)
+      $mode, $other = if ($auth -eq 'oidc') { 'Oidc', 'ForwardAuth' } else { 'ForwardAuth', 'Oidc' }
+      if (-not $shippedSettings.Contains("""Mode"": ""$mode""")) { throw "appsettings.json does not have the mode $mode" }
+      try {
+        [IO.File]::WriteAllText($settings, $shippedSettings.Replace("""Mode"": ""$mode""", """Mode"": ""$other"""))
+        $output = dotnet test --solution DemoAuth.slnx --no-build 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $output -notmatch 'Mode_IsTheOneOfTheAuthAnswer') { throw "the tests accepted the mode $other with auth: $auth" }
+      } finally {
+        [IO.File]::WriteAllText($settings, $shippedSettings)
+      }
       Write-Host '  run' -ForegroundColor Cyan
       Test-Run -Api 'src/DemoAuth.Api' -Port $port -Paths '/api/me', '/api/users', '/openapi/v1.json' -ProcessName 'DemoAuth.Api'
     } finally {
