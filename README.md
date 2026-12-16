@@ -95,7 +95,7 @@ docker build --tag <app>-back backend
 docker build --file backend/Dockerfile.migrations --tag <app>-migrations backend
 ```
 
-- **L'API** (`Dockerfile`) tourne sur l'image `aspnet` *chiseled* de .NET 11 : ni shell ni gestionnaire de paquets, utilisateur non-root, port 8080. La variante `extra` garde les cultures et les fuseaux horaires, comme sur le poste. L'image démarre avec un système de fichiers en lecture seule.
+- **L'API** (`Dockerfile`) tourne sur l'image `aspnet` *chiseled* de .NET 11 : ni shell ni gestionnaire de paquets, utilisateur non-root, port 8080. La variante `extra` garde les cultures et les fuseaux horaires, comme sur le poste. L'image peut démarrer avec un système de fichiers en lecture seule (le test le vérifie) : c'est au déploiement de l'activer.
 - **La configuration vient de l'environnement** : `ConnectionStrings__Default` avec `postgres`, `MarbleStudio__Auth__Authority` et `MarbleStudio__Auth__Audience` avec `auth: oidc`.
 - **`appsettings.Local.json` n'entre pas dans l'image** (`.dockerignore`) : avec `auth`, l'environnement `Local` connecte un utilisateur fictif, `admin`.
 - **Les analyseurs ne tournent pas dans la construction** : leur config vit hors de `backend/`, et les contrôles du projet les ont déjà passés.

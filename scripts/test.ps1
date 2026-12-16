@@ -94,11 +94,14 @@ function Test-Run([string] $Api, [string[]] $Paths, [int] $Port, [string] $Proce
 # privilege and a read-only file system: non-root user, no setting of the workstation inside, and 200 on the path.
 function Test-ApiImage([string] $Tag, [string] $Path, [string[]] $RunArguments = @()) {
   Invoke-Step 'image of the API' { docker build --quiet --tag $Tag . | Out-Null }
-  $user = docker image inspect --format '{{.Config.User}}' $Tag
-  if ($user -notmatch '^[1-9]\d*$') { throw "the image of the API runs as '$user', expected a non-root uid" }
-  $container = docker run --detach --read-only --cap-drop ALL --publish '127.0.0.1::8080' @RunArguments $Tag
-  if ($LASTEXITCODE -ne 0) { throw 'the image of the API did not start' }
+  # Named, to be removed even when it does not start.
+  $container = $Tag -replace ':', '-'
   try {
+    $user = docker image inspect --format '{{.Config.User}}' $Tag
+    if ($user -notmatch '^[1-9]\d*$') { throw "the image of the API runs as '$user', expected a non-root uid" }
+    Invoke-Step 'start of the image' {
+      docker run --detach --name $container --read-only --cap-drop ALL --publish '127.0.0.1::8080' @RunArguments $Tag | Out-Null
+    }
     $content = Join-Path $root 'image-content'
     if (Test-Path $content) { Remove-Item -Recurse -Force $content }
     Invoke-Step 'content of the image' { docker cp --quiet "${container}:/app" $content }
@@ -117,7 +120,7 @@ function Test-ApiImage([string] $Tag, [string] $Path, [string[]] $RunArguments =
     }
     Write-Host "    $Path : 200, as uid $user, read-only"
   } finally {
-    docker rm --force --volumes $container | Out-Null
+    docker rm --force --volumes $container 2>&1 | Out-Null
     docker image rm --force $Tag | Out-Null
   }
 }
