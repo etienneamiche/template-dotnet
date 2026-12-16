@@ -15,7 +15,8 @@
   Authentik groups with auth, are refused. The auth scenario runs the same checks with each value of auth, as the
   fictitious user of the Local environment. The postgres scenario, with and without auth, generates a project with postgres=true and runs it against a real
   local Postgres (Docker), through scripts/db.ps1 of the harness: migrations, tests on the test
-  database, the shipped EF code equal to the scaffold, and /ready in a real run. The dotnet module of the harness gives the generated project its analyzer config.
+  database, the shipped EF code equal to the scaffold, and /ready in a real run. The images of the app are
+  built and run (Docker): the API alone in demo-check, the migrations then the API with postgres. The dotnet module of the harness gives the generated project its analyzer config.
   MarbleStudio.Hosting comes from nuget.org, at the version the template declares.
 
 .EXAMPLE
@@ -89,6 +90,38 @@ function Test-Run([string] $Api, [string[]] $Paths, [int] $Port, [string] $Proce
   }
 }
 
+# Builds the image of the API from backend/ (current folder), as the CI of the app does, and runs it with no
+# privilege and a read-only file system: non-root user, no setting of the workstation inside, and 200 on the path.
+function Test-ApiImage([string] $Tag, [string] $Path, [string[]] $RunArguments = @()) {
+  Invoke-Step 'image of the API' { docker build --quiet --tag $Tag . | Out-Null }
+  $user = docker image inspect --format '{{.Config.User}}' $Tag
+  if ($user -notmatch '^[1-9]\d*$') { throw "the image of the API runs as '$user', expected a non-root uid" }
+  $container = docker run --detach --read-only --cap-drop ALL --publish '127.0.0.1::8080' @RunArguments $Tag
+  if ($LASTEXITCODE -ne 0) { throw 'the image of the API did not start' }
+  try {
+    $content = Join-Path $root 'image-content'
+    if (Test-Path $content) { Remove-Item -Recurse -Force $content }
+    Invoke-Step 'content of the image' { docker cp --quiet "${container}:/app" $content }
+    if (-not (Test-Path (Join-Path $content 'appsettings.json'))) { throw 'appsettings.json is missing from the image' }
+    if (Test-Path (Join-Path $content 'appsettings.Local.json')) { throw 'appsettings.Local.json is in the image' }
+    $url = "http://$(docker port $container 8080/tcp | Select-Object -First 1)$Path"
+    $deadline = (Get-Date).AddSeconds(60)
+    while ($true) {
+      $response = try { Invoke-WebRequest $url -TimeoutSec 5 -SkipHttpErrorCheck } catch { $null }
+      if ($response.StatusCode -eq 200) { break }
+      $running = docker inspect --format '{{.State.Running}}' $container
+      if ($running -ne 'true' -or (Get-Date) -gt $deadline) {
+        throw "the image of the API did not answer 200 on ${Path}: $($response.StatusCode) $(docker logs $container 2>&1 | Out-String)"
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    Write-Host "    $Path : 200, as uid $user, read-only"
+  } finally {
+    docker rm --force --volumes $container | Out-Null
+    docker image rm --force $Tag | Out-Null
+  }
+}
+
 Write-Host '== demo-check' -ForegroundColor Yellow
 try {
   if (Test-Path $project) { Remove-Item -Recurse -Force $project }
@@ -109,6 +142,8 @@ try {
     Invoke-Step 'test' { dotnet test --solution DemoCheck.slnx --no-build }
     Write-Host '  run' -ForegroundColor Cyan
     Test-Run -Api 'src/DemoCheck.Api' -Port $port -Paths '/openapi/v1.json', '/scalar/'
+    if (Test-Path 'Dockerfile.migrations') { throw 'an app without a database has an image of the migrations' }
+    Test-ApiImage -Tag 'demo-check-api:check' -Path '/healthz'
 
     # The architecture test refuses an action that uses another one, even of the same subject, and
     # accepts subjects and actions whose names share a prefix (Contact and ContactAdmin).
@@ -247,6 +282,28 @@ foreach ($auth in 'none', 'oidc') {
 
       Write-Host '  run' -ForegroundColor Cyan
       Test-Run -Api 'src/DemoPg.Api' -Port $port -Paths '/ready', '/openapi/v1.json' -ProcessName 'DemoPg.Api'
+
+      # The images, on a database of their own: the migrations image creates the schema, then the API answers on it.
+      $migrator = 'ghcr\.io/etienneamiche/marblestudio-migrator:\S+'
+      $versions = foreach ($file in 'compose.yaml', 'Dockerfile.migrations') { (Select-String -LiteralPath $file -Pattern $migrator).Matches.Value }
+      if (@($versions).Count -ne 2 -or $versions[0] -cne $versions[1]) { throw "compose.yaml and Dockerfile.migrations use different migrators: $versions" }
+      $migrations = 'demo-pg-migrations:check'
+      $connection = 'Host=db;Username=postgres;Database=demo_pg_image'
+      Invoke-Step 'image of the migrations' { docker build --quiet --file Dockerfile.migrations --tag $migrations . | Out-Null }
+      try {
+        Invoke-Step 'run the migrations' {
+          docker run --rm --network demo-pg_default --env "MIGRATOR_CONNECTION_STRING=$connection" --env 'MIGRATOR_ENSURE_DATABASE=true' $migrations
+        }
+      } finally {
+        docker image rm --force $migrations | Out-Null
+      }
+      $tables = docker compose exec -T db psql --username postgres --dbname demo_pg_image --tuples-only --no-align --command "select to_regclass('contact_message')"
+      if ("$tables".Trim() -cne 'contact_message') { throw 'the image of the migrations did not create contact_message' }
+      $arguments = @('--network', 'demo-pg_default', '--env', "ConnectionStrings__Default=$connection")
+      if ($auth -eq 'oidc') {
+        $arguments += '--env', 'MarbleStudio__Auth__Authority=https://auth.example.invalid/', '--env', 'MarbleStudio__Auth__Audience=demo-pg'
+      }
+      Test-ApiImage -Tag 'demo-pg-api:check' -Path '/ready' -RunArguments $arguments
     } finally {
       Pop-Location
     }
