@@ -41,6 +41,7 @@ Avec `postgres`, le nom de l'app fait 58 caractères au plus (la base de test, `
 backend/
 ├── <App>.slnx · global.json · Directory.Build.props · Directory.Packages.props · .editorconfig
 ├── openapi.json                           la spécification OpenAPI, réécrite à chaque build de l'API
+├── Dockerfile · .dockerignore             l'image de l'API (voir « Les images »)
 ├── src/
 │   ├── <App>.Api/
 │   │   ├── Program.cs                     MarbleStudio.Hosting, puis le groupe /api
@@ -62,6 +63,7 @@ backend/
 ```
 backend/
 ├── compose.yaml                           Postgres local (db) et migrateur commun (migrator)
+├── Dockerfile.migrations                  l'image des migrations (voir « Les images »)
 ├── .config/dotnet-tools.json              dotnet-ef, outil local
 ├── db/migrations/0001.0.create-contact-message.sql
 ├── src/
@@ -83,6 +85,21 @@ backend/
 pwsh -NoProfile -File scripts/db.ps1 reset -Database <base>_test
 dotnet test --solution backend/<App>.slnx
 ```
+
+### Les images
+
+Elles se construisent depuis `backend/` seul, sans le reste du dépôt :
+
+```powershell
+docker build --tag <app>-back backend
+docker build --file backend/Dockerfile.migrations --tag <app>-migrations backend
+```
+
+- **L'API** (`Dockerfile`) tourne sur l'image `aspnet` *chiseled* de .NET 11 : ni shell ni gestionnaire de paquets, utilisateur non-root, port 8080. La variante `extra` garde les cultures et les fuseaux horaires, comme sur le poste. L'image peut démarrer avec un système de fichiers en lecture seule (le test le vérifie) : c'est au déploiement de l'activer.
+- **La configuration vient de l'environnement** : `ConnectionStrings__Default` avec `postgres`, `MarbleStudio__Auth__Authority` et `MarbleStudio__Auth__Audience` avec `auth: oidc`.
+- **`appsettings.Local.json` n'entre pas dans l'image** (`.dockerignore`) : avec `auth`, l'environnement `Local` connecte un utilisateur fictif, `admin`.
+- **Les analyseurs ne tournent pas dans la construction** : leur config vit hors de `backend/`, et les contrôles du projet les ont déjà passés.
+- **Les migrations** (`Dockerfile.migrations`, avec `postgres`) : le migrateur commun et les scripts de `db/migrations/`. Le conteneur lit `MIGRATOR_CONNECTION_STRING`, applique les scripts manquants et s'arrête. Sa version du migrateur est celle de `compose.yaml` : les monter ensemble.
 
 ### Avec `auth`
 
@@ -140,3 +157,5 @@ pwsh -NoProfile -File scripts/test.ps1
 `scripts/test.ps1` génère un projet dans un dossier temporaire, avec les changements non commités, puis lance build, format, tests et l'API elle-même (`/healthz`, OpenAPI, Scalar). Le build doit laisser `openapi.json` identique au fichier livré, avec et sans `postgres`, avec et sans `auth`. Il vérifie aussi que le test d'architecture refuse une action qui en utilise une autre et un type rangé hors d'un dossier `<Sujet>/<Action>/`, sans refuser deux noms au même début (`Contact`, `ContactAdmin`) ; qu'une mise à jour du template ne ramène pas l'exemple qu'une app a remplacé ; qu'un changement du template dans la variante `postgres` arrive par `copier update` sans `--data`, son `db_port` gardé ; et que chaque valeur non implémentée des questions de liaison, comme un port hors limites, est refusée.
 
 Le scénario `auth` refait ces contrôles pour `forward-auth` et `oidc`, lance l'API en utilisateur fictif, et vérifie que les tests générés refusent le mode de l'autre valeur. Le scénario `postgres`, joué sans `auth` puis avec `oidc`, demande Docker et le harness voisin (`../harness`, ou `-Harness`), dont il prend `scripts/db.ps1`. Il génère un projet avec `postgres=true`, le migre par le migrateur commun, recrée la base de test, lance build, format et tests, vérifie que le code EF livré est celui que produit le scaffold, puis lance l'API et attend 200 sur `/ready`. Il supprime ensuite sa base (`docker compose down --volumes`).
+
+Les images sont construites et lancées (Docker) : celle de l'API seule, qui doit répondre sur `/healthz` ; avec `postgres`, celle des migrations sur une base neuve, puis celle de l'API, qui doit répondre sur `/ready`. Le script vérifie que l'API n'y tourne pas en root, démarre en lecture seule, et n'embarque pas `appsettings.Local.json`.
