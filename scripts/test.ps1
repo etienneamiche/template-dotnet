@@ -99,6 +99,8 @@ function Test-ApiImage([string] $Tag, [string] $Path, [string[]] $RunArguments =
   try {
     $user = docker image inspect --format '{{.Config.User}}' $Tag
     if ($user -notmatch '^[1-9]\d*$') { throw "the image of the API runs as '$user', expected a non-root uid" }
+    # A run killed before its cleanup leaves this container behind.
+    docker rm --force --volumes $container 2>&1 | Out-Null
     Invoke-Step 'start of the image' {
       docker run --detach --name $container --read-only --cap-drop ALL --publish '127.0.0.1::8080' @RunArguments $Tag | Out-Null
     }
