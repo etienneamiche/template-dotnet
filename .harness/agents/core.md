@@ -41,7 +41,7 @@ La session principale (Opus) orchestre. Elle confie le travail aux subagents, ch
 ## Secrets
 
 - **Un agent ne lit, n'écrit et n'affiche jamais un secret en clair** : `.env`, clés, `secrets.json`, `sops -d`, variables d'environnement sensibles. Le hook `secret-guard` refuse ces accès.
-- Les secrets de dev sont chiffrés par SOPS et injectés dans le processus qui en a besoin (`scripts/launch.ps1`).
+- Les secrets de dev sont chiffrés par SOPS (`homelab/secrets/dev/<app>.sops.yaml`) et injectés dans le processus qui en a besoin : `scripts/launch.ps1` passe par `sops exec-env`.
 - Si une tâche semble exiger un secret, s'arrêter et demander à l'utilisateur.
 
 ## Documentation

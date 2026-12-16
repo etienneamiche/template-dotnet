@@ -18,7 +18,9 @@
         # Un contrôle avec `roots` vise chaque dossier de la liste présent dans le projet
         # (frontend/ d'une app, node/ de libs) : `files` porte alors sur le chemin sous ce dossier,
         # et {root} est remplacé par son nom dans la commande.
-        foreach ($manifest in Get-ChildItem (Join-Path $ctx.ProjectDir '.harness' 'modules' '*' 'module.json') -ErrorAction SilentlyContinue) {
+        # Les modules dans l'ordre de leur nom, sur tout système : le client de l'API (react) se
+        # régénère après le build du back (dotnet), qui réécrit openapi.json.
+        foreach ($manifest in Get-ChildItem (Join-Path $ctx.ProjectDir '.harness' 'modules' '*' 'module.json') -ErrorAction SilentlyContinue | Sort-Object { $_.Directory.Name }) {
             $module = Get-Content $manifest.FullName -Raw | ConvertFrom-Json -AsHashtable
             foreach ($check in @(Get-Value $module 'stopChecks' @())) {
                 $roots = @(Get-Value $check 'roots' @())
