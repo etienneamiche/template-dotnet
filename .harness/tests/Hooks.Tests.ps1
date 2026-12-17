@@ -1209,6 +1209,40 @@ Describe 'règles d''information' {
                 'Api/Program.cs' | Should -Match $check.files
             }
         }
+        It 'le module react régénère le client après le build du back, quand le front a orval.config.ts' -Skip:(-not ($HasReact -and $HasDotnet)) {
+            # Les vrais manifestes ; pnpm et dotnet factices notent leurs appels dans un même journal.
+            $copy = Join-Path ([IO.Path]::GetTempPath()) "harness-client-$([guid]::NewGuid())"
+            $bin = Join-Path $copy '.bin'
+            try {
+                New-Item -ItemType Directory -Force $copy, $bin, (Join-Path $copy 'frontend' 'node_modules'), (Join-Path $copy 'backend' 'src') | Out-Null
+                Copy-Item (Join-Path $script:Root '.harness') $copy -Recurse
+                Set-Content (Join-Path $copy 'frontend' 'orval.config.ts') 'export default {};'
+                Set-Content (Join-Path $copy '.gitignore') ".bin/`nnode_modules/"
+                foreach ($tool in 'pnpm', 'dotnet') { Set-Content (Join-Path $bin "$tool.ps1") "Add-Content `$env:ZZ_TOOLS_LOG `"$tool `$args`"; exit 0" }
+                git -C $copy init -q
+                git -C $copy add .
+                git -C $copy -c user.name=t -c user.email=t@example.com commit -q -m init
+                $log = Join-Path $copy 'tools.log'
+                $toolsEnv = @{ PATH = ($bin + [IO.Path]::PathSeparator + $PSHOME + [IO.Path]::PathSeparator + (Split-Path (Get-Command git).Source)); ZZ_TOOLS_LOG = $log }
+
+                Set-Content (Join-Path $copy 'backend' 'src' 'A.cs') 'class A {}'
+                (Invoke-Hook -EventName 'Stop' -Data @{ stop_hook_active = $false } -Env $toolsEnv -Dispatch (Join-Path $copy '.harness' 'hooks' 'dispatch.ps1')).Decision | Should -Be 'allow'
+                $calls = @(Get-Content $log)
+                $calls | Should -Contain 'pnpm --dir frontend api:generate'
+                $calls | Should -Contain 'pnpm --dir frontend typecheck'
+                $build = [array]::IndexOf($calls, ($calls | Where-Object { $_ -like 'dotnet build backend*' } | Select-Object -First 1))
+                $build | Should -BeGreaterOrEqual 0
+                $build | Should -BeLessThan ([array]::IndexOf($calls, 'pnpm --dir frontend api:generate'))
+
+                # Sans orval.config.ts (front sans api: openapi), rien n'est régénéré.
+                Remove-Item $log
+                git -C $copy rm -q frontend/orval.config.ts
+                git -C $copy -c user.name=t -c user.email=t@example.com commit -q -m 'no client'
+                (Invoke-Hook -EventName 'Stop' -Data @{ stop_hook_active = $false } -Env $toolsEnv -Dispatch (Join-Path $copy '.harness' 'hooks' 'dispatch.ps1')).Decision | Should -Be 'allow'
+                @(Get-Content $log) | Where-Object { $_ -like 'pnpm*' } | Should -BeNullOrEmpty
+            }
+            finally { Remove-Item $copy -Recurse -Force }
+        }
         It 'le module dotnet lance l''API de backend/, et seulement elle' -Skip:(-not $HasDotnet) {
             $launch = (Get-Content (Join-Path $script:Root '.harness' 'modules' 'dotnet' 'module.json') -Raw | ConvertFrom-Json -AsHashtable).launch
             $launch.name | Should -Be 'back'
@@ -1239,7 +1273,8 @@ Describe 'règles d''information' {
         }
         It 'launch.ps1 choisit les briques des vrais modules selon les dossiers présents' -Skip:(-not ($HasLaunch -and $HasDotnet)) {
             # Les vrais manifestes du projet, et non le module factice : backend/ seul donne l'API,
-            # node/ et dotnet/ (libs) gardent le seul front, frontend/ et backend/ ensemble sont refusés.
+            # node/ et dotnet/ (libs) gardent le seul front, frontend/ et backend/ se lancent ensemble :
+            # les installations, puis le back en tâche de fond, enfin le front au premier plan.
             function New-RealCopy([string[]] $Folders) {
                 $copy = Join-Path ([IO.Path]::GetTempPath()) "harness-launch-$([guid]::NewGuid())"
                 New-Item -ItemType Directory -Force (Join-Path $copy 'scripts') | Out-Null
@@ -1275,8 +1310,9 @@ Describe 'règles d''information' {
                 $copy = New-RealCopy 'frontend', 'backend'
                 try {
                     $r = Invoke-DryLaunch $copy
-                    $r.Code | Should -Be 1
-                    $r.Out | Should -Match 'Plusieurs briques à lancer \(front, back\)|Plusieurs briques à lancer \(back, front\)'
+                    $r.Code | Should -Be 0
+                    $r.Out | Should -Match '(?s)front : pnpm --dir frontend install.*back : .*\(en tâche de fond\).*front : pnpm --dir frontend dev'
+                    $r.Out | Should -Not -Match 'front : pnpm --dir frontend dev \(en tâche de fond\)'
                 }
                 finally { Remove-Item $copy -Recurse -Force }
             }
@@ -1307,6 +1343,297 @@ Describe 'règles d''information' {
                 $out | Should -Match 'Rien à lancer'
             }
             finally { Remove-Item $copy -Recurse -Force }
+        }
+        Context 'lancement groupé' -Skip:(-not $HasLaunch) {
+            BeforeAll {
+                # Un projet jetable à deux modules factices : `back` (backend/, en tâche de fond,
+                # avec secrets) et `front` (frontend/, au premier plan), et le homelab voisin.
+                function New-GroupCopy([hashtable] $Back, [hashtable] $Front) {
+                    $parent = Join-Path ([IO.Path]::GetTempPath()) "harness-group-$([guid]::NewGuid())"
+                    $copy = Join-Path $parent 'demo'
+                    New-Item -ItemType Directory -Force (Join-Path $copy 'scripts'), (Join-Path $copy 'backend'), (Join-Path $copy 'frontend') | Out-Null
+                    Copy-Item (Join-Path $script:Root 'scripts' 'launch.ps1') (Join-Path $copy 'scripts')
+                    foreach ($module in @(@{ Name = 'back'; Launch = $Back }, @{ Name = 'front'; Launch = $Front })) {
+                        $dir = Join-Path $copy '.harness' 'modules' $module.Name
+                        New-Item -ItemType Directory -Force $dir | Out-Null
+                        @{ name = $module.Name; launch = $module.Launch } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $dir 'module.json')
+                    }
+                    Set-Content (Join-Path $copy '.copier-answers.harness.yml') "project_name: demo`n"
+                    New-Item -ItemType Directory -Force (Join-Path $parent 'homelab' 'secrets' 'dev') | Out-Null
+                    Set-Content (Join-Path $parent 'homelab' 'secrets' 'dev' 'demo.sops.yaml') 'chiffré: non'
+                    # Un sops factice, exécutable (Start-Process ne lance pas un .ps1) : il note ses
+                    # arguments, pose un faux secret, puis lance la commande qu'il reçoit.
+                    $bin = Join-Path $parent 'bin'
+                    New-Item -ItemType Directory -Force $bin | Out-Null
+                    Set-Content (Join-Path $bin 'sops-fake.ps1') '$args | ConvertTo-Json | Set-Content $env:ZZ_SOPS_LOG; $env:ZZ_HARNESS_SECRET = ''oui''; $parts = $args[2] -split '' ''; & $parts[0] $parts[1..($parts.Count - 1)]; exit $LASTEXITCODE'
+                    Set-Content (Join-Path $bin 'sops.cmd') "@`"$(Join-Path $PSHOME 'pwsh.exe')`" -NoProfile -File `"%~dp0sops-fake.ps1`" %*"
+                    [pscustomobject]@{ Parent = $parent; Copy = $copy; Bin = $bin; Log = Join-Path $parent 'sops.json'; Pid = Join-Path $parent 'back.pid' }
+                }
+                # La sortie va dans des fichiers et l'on n'attend que le processus du script : un tube
+                # attendrait aussi le back, qui hérite de ses poignées, et masquerait un back non arrêté.
+                function Invoke-GroupLaunch($Fixture, [string[]] $Arguments = @()) {
+                    Invoke-WithEnv @{ PATH = ($Fixture.Bin + [IO.Path]::PathSeparator + $PSHOME + [IO.Path]::PathSeparator + $env:SystemRoot + '\System32'); ZZ_SOPS_LOG = $Fixture.Log; ZZ_BACK_PID = $Fixture.Pid; ZZ_HARNESS_SECRET = $null } {
+                        $stdout = Join-Path $Fixture.Parent 'launch.out'
+                        $clock = [Diagnostics.Stopwatch]::StartNew()
+                        $launch = Start-Process (Join-Path $PSHOME 'pwsh') -ArgumentList (@('-NoProfile', '-File', "`"$(Join-Path $Fixture.Copy 'scripts' 'launch.ps1')`"") + $Arguments) `
+                            -RedirectStandardOutput $stdout -RedirectStandardError (Join-Path $Fixture.Parent 'launch.err') -NoNewWindow -PassThru
+                        if (-not $launch.WaitForExit(60000)) { $launch.Kill($true); throw 'le lancement ne s''est pas terminé en 60 s' }
+                        [pscustomobject]@{ Out = (Get-Content $stdout -Raw) + (Get-Content (Join-Path $Fixture.Parent 'launch.err') -Raw); Code = $launch.ExitCode; Seconds = $clock.Elapsed.TotalSeconds }
+                    }
+                }
+            }
+            It 'lance le back en tâche de fond avec les secrets, le front au premier plan sans eux, puis arrête le back' -Skip:(-not $IsWindows) {
+                $back = @{ name = 'back'; roots = @('backend'); secrets = $true; command = 'Set-Content $env:ZZ_BACK_PID "$PID $env:ZZ_HARNESS_SECRET"; Start-Sleep 300' }
+                $front = @{
+                    name = 'front'; roots = @('frontend'); foreground = $true
+                    command = 'if ($env:ZZ_HARNESS_SECRET) { exit 9 }; $end = (Get-Date).AddSeconds(30); while (-not (Test-Path $env:ZZ_BACK_PID) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }; if (Test-Path $env:ZZ_BACK_PID) { exit 4 }; exit 8'
+                }
+                $f = New-GroupCopy $back $front
+                try {
+                    $r = Invoke-GroupLaunch $f
+                    $r.Code | Should -Be 4 -Because $r.Out
+                    $r.Out | Should -Match 'secrets de dev : .*demo\.sops\.yaml \(sops exec-env, pour back\)'
+                    $r.Out | Should -Match '(?s)back : .*\(en tâche de fond\).*front : '
+                    $backPid, $secret = (Get-Content $f.Pid -Raw).Trim() -split ' '
+                    $secret | Should -Be 'oui'
+                    $sopsArgs = @(Get-Content $f.Log -Raw | ConvertFrom-Json)
+                    $sopsArgs[1] | Should -Be (Join-Path $f.Parent 'homelab' 'secrets' 'dev' 'demo.sops.yaml')
+                    [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(($sopsArgs[2] -split ' ')[-1])) | Should -Be $back.command
+                    # Le front fini, le script s'arrête aussitôt, et le back (petit-enfant du sops factice)
+                    # avec lui : sans l'arrêt de l'arbre, il dormirait encore 300 s.
+                    $r.Seconds | Should -BeLessThan 45
+                    $end = (Get-Date).AddSeconds(3)
+                    while ((Get-Process -Id $backPid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 100 }
+                    Get-Process -Id $backPid -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+                }
+                finally {
+                    # En cas d'échec, le back ne survit pas au test (le sops factice qui l'attend finit avec lui).
+                    if (Test-Path $f.Pid) { Stop-Process -Id ((Get-Content $f.Pid -Raw).Trim() -split ' ')[0] -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
+                    Remove-Item $f.Parent -Recurse -Force
+                }
+            }
+            It 'signale un back arrêté pendant le lancement' -Skip:(-not $IsWindows) {
+                $f = New-GroupCopy @{ name = 'back'; roots = @('backend'); command = 'exit 7' } @{ name = 'front'; roots = @('frontend'); foreground = $true; command = 'Start-Sleep 3; exit 0' }
+                try {
+                    $r = Invoke-GroupLaunch $f
+                    $r.Code | Should -Be 0
+                    $r.Out | Should -Match 'back était déjà arrêté \(code 7\)'
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'ne signale pas un back arrêté avec le premier plan par Ctrl+C (code <code>)' -Skip:(-not $IsWindows) -TestCases @(@{ code = 130 }, @{ code = -1073741510 }) {
+                param($code)
+                # Le back s'arrête une seconde environ avant le front, comme sous un Ctrl+C partagé.
+                $f = New-GroupCopy @{ name = 'back'; roots = @('backend'); command = 'Start-Sleep 3; exit 7' } @{ name = 'front'; roots = @('frontend'); foreground = $true; command = "Start-Sleep 4; exit $code" }
+                try {
+                    $r = Invoke-GroupLaunch $f
+                    $r.Code | Should -Be $code
+                    $r.Out | Should -Not -Match '(?m)^back\b.*\(code 7\)'
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'signale un back mort bien avant un Ctrl+C' -Skip:(-not $IsWindows) {
+                $f = New-GroupCopy @{ name = 'back'; roots = @('backend'); command = 'exit 7' } @{ name = 'front'; roots = @('frontend'); foreground = $true; command = 'Start-Sleep 9; exit 130' }
+                try {
+                    $r = Invoke-GroupLaunch $f
+                    $r.Code | Should -Be 130
+                    $r.Out | Should -Match 'back était déjà arrêté \(code 7\)'
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'refuse deux briques qui veulent le premier plan' {
+                $f = New-GroupCopy @{ name = 'back'; roots = @('backend'); foreground = $true; command = 'exit 0' } @{ name = 'front'; roots = @('frontend'); foreground = $true; command = 'exit 0' }
+                try {
+                    $r = Invoke-GroupLaunch $f -Arguments '-DryRun'
+                    $r.Code | Should -Be 1
+                    $r.Out | Should -Match 'Plusieurs briques veulent le premier plan'
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+        }
+        Context 'secrets de dev (sops exec-env)' -Skip:(-not $HasLaunch) {
+            BeforeAll {
+                # Un dossier parent jetable qui joue la racine services : le projet `demo` (module
+                # factice dont les commandes ne font qu'écrire), et à côté homelab/secrets/dev/.
+                # Un sops factice, seul sur le PATH avec pwsh, note ses arguments sans rien lancer.
+                function New-SecretsCopy([switch] $WithSecrets, [string] $Answers = "_commit: v0.0.0`nproject_name: demo`n", [string] $SecretName = 'demo', [bool] $Secrets = $true) {
+                    $parent = Join-Path ([IO.Path]::GetTempPath()) "harness-secrets-$([guid]::NewGuid())"
+                    $copy = Join-Path $parent 'demo'
+                    New-Item -ItemType Directory -Force (Join-Path $copy 'scripts'), (Join-Path $copy 'node' 'node_modules') | Out-Null
+                    Copy-Item (Join-Path $script:Root 'scripts' 'launch.ps1') (Join-Path $copy 'scripts')
+                    $fake = Join-Path $copy '.harness' 'modules' 'fake'
+                    New-Item -ItemType Directory -Force $fake | Out-Null
+                    @{ name = 'fake'; launch = @{ name = 'back'; roots = @('node'); installed = '{root}/node_modules'; install = "Write-Output 'install {root}'"; command = "Write-Output 'dev {root}'; exit 3"; secrets = $Secrets } } |
+                        ConvertTo-Json -Depth 5 | Set-Content (Join-Path $fake 'module.json')
+                    Set-Content (Join-Path $copy '.copier-answers.harness.yml') $Answers
+                    if ($WithSecrets) {
+                        New-Item -ItemType Directory -Force (Join-Path $parent 'homelab' 'secrets' 'dev') | Out-Null
+                        Set-Content (Join-Path $parent 'homelab' 'secrets' 'dev' "$SecretName.sops.yaml") 'chiffré: non'
+                    }
+                    $bin = Join-Path $parent 'bin'
+                    New-Item -ItemType Directory -Force $bin | Out-Null
+                    Set-Content (Join-Path $bin 'sops.ps1') '$args | ConvertTo-Json | Set-Content $env:ZZ_SOPS_LOG; exit 5'
+                    [pscustomobject]@{ Parent = $parent; Copy = $copy; Bin = $bin; Log = Join-Path $parent 'sops.json' }
+                }
+                function Invoke-SecretsLaunch($Fixture, [string[]] $Arguments = @(), [switch] $NoSops) {
+                    $path = $NoSops ? $PSHOME : ($Fixture.Bin + [IO.Path]::PathSeparator + $PSHOME)
+                    Invoke-WithEnv @{ PATH = $path; ZZ_SOPS_LOG = $Fixture.Log } {
+                        $out = & (Join-Path $PSHOME 'pwsh') -NoProfile -File (Join-Path $Fixture.Copy 'scripts' 'launch.ps1') @Arguments *>&1 | Out-String
+                        [pscustomobject]@{ Out = $out; Code = $LASTEXITCODE }
+                    }
+                }
+            }
+            It 'sans fichier de secrets, la commande se lance directement' {
+                $f = New-SecretsCopy
+                try {
+                    $r = Invoke-SecretsLaunch $f
+                    $r.Code | Should -Be 3
+                    $r.Out | Should -Match '(?m)^dev node'
+                    $r.Out | Should -Not -Match 'secrets de dev'
+                    Test-Path $f.Log | Should -BeFalse
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'une brique qui ne déclare pas de secrets se lance sans eux, même avec le fichier' {
+                $f = New-SecretsCopy -WithSecrets -Secrets $false
+                try {
+                    $r = Invoke-SecretsLaunch $f
+                    $r.Code | Should -Be 3
+                    $r.Out | Should -Match '(?m)^dev node'
+                    $r.Out | Should -Not -Match 'secrets de dev'
+                    Test-Path $f.Log | Should -BeFalse
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'dit qu''un -SecretsFile ne sert à rien quand aucune brique ne déclare de secrets' {
+                $f = New-SecretsCopy -WithSecrets -Secrets $false
+                try {
+                    $r = Invoke-SecretsLaunch $f -Arguments '-SecretsFile', (Join-Path $f.Parent 'homelab' 'secrets' 'dev' 'demo.sops.yaml')
+                    $r.Code | Should -Be 3
+                    $r.Out | Should -Match 'ne sert à aucune brique'
+                    Test-Path $f.Log | Should -BeFalse
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'avec le fichier du homelab voisin, seule la commande de lancement passe par sops exec-env' {
+                $f = New-SecretsCopy -WithSecrets
+                try {
+                    Remove-Item (Join-Path $f.Copy 'node' 'node_modules')
+                    $r = Invoke-SecretsLaunch $f
+                    $r.Out | Should -Match 'secrets de dev : .*demo\.sops\.yaml'
+                    # L'installation se lance sans sops ; le code de sortie est celui de sops.
+                    $r.Out | Should -Match '(?m)^install node'
+                    $r.Code | Should -Be 5
+                    $sopsArgs = @(Get-Content $f.Log -Raw | ConvertFrom-Json)
+                    $sopsArgs.Count | Should -Be 3
+                    $sopsArgs[0] | Should -Be 'exec-env'
+                    $sopsArgs[1] | Should -Be (Join-Path $f.Parent 'homelab' 'secrets' 'dev' 'demo.sops.yaml')
+                    $sopsArgs[2] | Should -Match '^pwsh -NoProfile -EncodedCommand [A-Za-z0-9+/=]+$'
+                    $encoded = ($sopsArgs[2] -split ' ')[-1]
+                    [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded)) | Should -Be "Write-Output 'dev node'; exit 3"
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'un project_name absent ou inattendu laisse le lancement sans secret' {
+                foreach ($answers in "_commit: v0.0.0`n", "project_name: ../demo`n", "project_name:`n") {
+                    $f = New-SecretsCopy -WithSecrets -Answers $answers
+                    try {
+                        $r = Invoke-SecretsLaunch $f
+                        $r.Code | Should -Be 3 -Because $answers
+                        $r.Out | Should -Match '(?m)^dev node'
+                        $r.Out | Should -Not -Match 'secrets de dev'
+                        Test-Path $f.Log | Should -BeFalse
+                    }
+                    finally { Remove-Item $f.Parent -Recurse -Force }
+                }
+            }
+            It 'un project_name entre guillemets ou avec une espace trouve son fichier' {
+                foreach ($case in @(@{ Answers = "project_name: 'demo'`n"; Name = 'demo' }, @{ Answers = "project_name: Mon jeu`n"; Name = 'Mon jeu' })) {
+                    $f = New-SecretsCopy -WithSecrets -Answers $case.Answers -SecretName $case.Name
+                    try {
+                        $r = Invoke-SecretsLaunch $f
+                        $r.Code | Should -Be 5 -Because $case.Answers
+                        @(Get-Content $f.Log -Raw | ConvertFrom-Json)[1] | Should -Be (Join-Path $f.Parent 'homelab' 'secrets' 'dev' "$($case.Name).sops.yaml")
+                    }
+                    finally { Remove-Item $f.Parent -Recurse -Force }
+                }
+            }
+            It '-DryRun annonce les secrets sans appeler sops' {
+                $f = New-SecretsCopy -WithSecrets
+                try {
+                    $r = Invoke-SecretsLaunch $f -Arguments '-DryRun'
+                    $r.Code | Should -Be 0
+                    $r.Out | Should -Match 'secrets de dev : '
+                    Test-Path $f.Log | Should -BeFalse
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'refuse un fichier de secrets présent quand sops manque, et un -SecretsFile introuvable' {
+                $f = New-SecretsCopy -WithSecrets
+                try {
+                    $r = Invoke-SecretsLaunch $f -NoSops
+                    $r.Code | Should -Be 1
+                    $r.Out | Should -Match 'sops est introuvable'
+                    $r.Out | Should -Not -Match '(?m)^dev node'
+
+                    $r = Invoke-SecretsLaunch $f -Arguments '-SecretsFile', (Join-Path $f.Parent 'absent.sops.yaml')
+                    $r.Code | Should -Be 1
+                    $r.Out | Should -Match 'Fichier de secrets introuvable'
+                    Test-Path $f.Log | Should -BeFalse
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It '-SecretsFile remplace le fichier par défaut' {
+                $f = New-SecretsCopy
+                try {
+                    $other = Join-Path $f.Parent 'autre.sops.yaml'
+                    Set-Content $other 'chiffré: non'
+                    $r = Invoke-SecretsLaunch $f -Arguments '-SecretsFile', $other
+                    $r.Code | Should -Be 5
+                    @(Get-Content $f.Log -Raw | ConvertFrom-Json)[1] | Should -Be $other
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
+            It 'avec le vrai sops et une clé age jetable, le secret arrive dans le processus et nulle part ailleurs' -Skip:(-not ((Get-Command sops -ErrorAction SilentlyContinue) -and (Get-Command age-keygen -ErrorAction SilentlyContinue))) {
+                $f = New-SecretsCopy
+                try {
+                    $key = Join-Path $f.Parent 'test-age.txt'
+                    $recipient = ((age-keygen -o $key 2>&1 | Out-String) -split '\s+' | Where-Object { $_ -like 'age1*' } | Select-Object -First 1)
+                    $dir = Join-Path $f.Parent 'homelab' 'secrets' 'dev'
+                    New-Item -ItemType Directory -Force $dir | Out-Null
+                    $file = Join-Path $dir 'demo.sops.yaml'
+                    $recipient | Should -Match '^age1[0-9a-z]{58}$'
+                    'ZZ_HARNESS_SECRET: valeur-de-test' | sops encrypt --age $recipient --input-type yaml --output-type yaml --filename-override demo.sops.yaml > $file
+                    $LASTEXITCODE | Should -Be 0
+                    (Get-Content $file -Raw) | Should -Match 'ENC\['
+                    (Get-Content $file -Raw) | Should -Not -Match 'valeur-de-test'
+                    @{ name = 'fake'; launch = @{ name = 'back'; roots = @('node'); command = 'if ($env:ZZ_HARNESS_SECRET -eq (''valeur'' + ''-de-test'')) { Write-Output ''secret reçu''; exit 0 }; exit 9'; secrets = $true } } |
+                        ConvertTo-Json -Depth 5 | Set-Content (Join-Path $f.Copy '.harness' 'modules' 'fake' 'module.json')
+                    $before = @(Get-ChildItem $f.Parent -Recurse -File).FullName
+                    # sops exec-env passe par le shell du système (cmd.exe, sh) : son dossier reste sur le PATH.
+                    $shellDir = $IsWindows ? (Join-Path $env:SystemRoot 'System32') : '/bin'
+                    $path = (Split-Path (Get-Command sops).Source), $PSHOME, $shellDir -join [IO.Path]::PathSeparator
+                    $r = Invoke-WithEnv @{ SOPS_AGE_KEY_FILE = $key; PATH = $path } {
+                        $out = & (Join-Path $PSHOME 'pwsh') -NoProfile -File (Join-Path $f.Copy 'scripts' 'launch.ps1') *>&1 | Out-String
+                        [pscustomobject]@{ Out = $out; Code = $LASTEXITCODE }
+                    }
+                    $r.Code | Should -Be 0
+                    $r.Out | Should -Match 'secret reçu'
+                    $r.Out | Should -Not -Match 'valeur-de-test'
+                    # Aucun fichier n'est apparu pendant le lancement (pas de copie en clair).
+                    @(Get-ChildItem $f.Parent -Recurse -File).FullName | Should -Be $before
+
+                    # Le code non nul de la commande traverse sops exec-env.
+                    @{ name = 'fake'; launch = @{ name = 'back'; roots = @('node'); command = 'if ($env:ZZ_HARNESS_SECRET) { exit 9 }; exit 1'; secrets = $true } } |
+                        ConvertTo-Json -Depth 5 | Set-Content (Join-Path $f.Copy '.harness' 'modules' 'fake' 'module.json')
+                    $code = Invoke-WithEnv @{ SOPS_AGE_KEY_FILE = $key; PATH = $path } {
+                        & (Join-Path $PSHOME 'pwsh') -NoProfile -File (Join-Path $f.Copy 'scripts' 'launch.ps1') *>&1 | Out-Null
+                        $LASTEXITCODE
+                    }
+                    $code | Should -Be 9
+                }
+                finally { Remove-Item $f.Parent -Recurse -Force }
+            }
         }
     }
     It 'session-info annonce la version du harness' {
