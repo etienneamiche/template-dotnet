@@ -1,5 +1,5 @@
-# Généré par Copier : ne pas modifier à la main. Mise à jour : copier update --trust
-_commit: v0.7.1
+# Généré par Copier : ne pas modifier à la main. Mise à jour : copier update --trust --answers-file .copier-answers.harness.yml
+_commit: v0.8.0
 _src_path: gh:etienneamiche/harness
 description: Template Copier du back .NET (minimal APIs, tranches verticales)
 hook_profile: standard

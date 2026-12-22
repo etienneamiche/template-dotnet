@@ -76,7 +76,8 @@
     "^\\.gitattributes$",
     "^CLAUDE\\.md$",
     "^\\.harness/",
-    "^\\.claude/(settings\\.json|agents/|skills/)",
+    "(^|/)\\.claude/settings(\\.local)?\\.json$",
+    "^\\.claude/(agents/|skills/)",
     "^\\.github/workflows/",
     "^\\.copier-answers\\.[^/]*\\.yml$"
   ],
