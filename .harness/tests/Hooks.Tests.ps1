@@ -742,6 +742,7 @@ Describe 'config-protection' {
     It 'protège <path>' -ForEach @(
         @{ path = '.eslintrc.json' }, @{ path = 'frontend/eslint.config.mjs' }, @{ path = '.editorconfig' },
         @{ path = '.harness/hooks/rules/git-guard.ps1' }, @{ path = '.claude/settings.json' },
+        @{ path = '.claude/settings.local.json' }, @{ path = '../.claude/settings.json' },
         @{ path = '.claude/agents/dev.md' }, @{ path = '.github/workflows/ci.yml' }, @{ path = '.gitignore' }, @{ path = 'CLAUDE.md' },
         @{ path = 'backend/Directory.Build.props' }, @{ path = 'dotnet/Directory.Build.props' }, @{ path = 'frontend/tsconfig.app.json' }, @{ path = 'backend/pyrightconfig.json' }, @{ path = 'backend/ruff.toml' }
     ) { (Invoke-Hook -Data (Tool 'Edit' @{ file_path = (Join-Path $script:Root $path); old_string = 'a'; new_string = 'b' })).Decision | Should -Be 'deny' }
@@ -1108,6 +1109,9 @@ Describe 'règles d''information' {
     }
     It 'structural-watch ne dit rien pour du code ordinaire' {
         (Invoke-Hook -EventName 'PostToolUse' -Data (Tool 'Edit' @{ file_path = (Join-Path $script:Root 'frontend/src/features/x/Thing.tsx') })).Decision | Should -Be 'allow'
+    }
+    It 'structural-watch ne dit rien pour un script propre au projet' {
+        (Invoke-Hook -EventName 'PostToolUse' -Data (Tool 'Edit' @{ file_path = (Join-Path $script:Root 'scripts/test.ps1') })).Decision | Should -Be 'allow'
     }
     It 'stop-checks bloque des numéros de migration en double (module dotnet)' -Skip:(-not $HasDotnet) {
         # Copie jetable du harness dans un dépôt vide : le vrai hook Stop ne tourne jamais sur le
@@ -1598,7 +1602,10 @@ Describe 'règles d''information' {
                 $f = New-SecretsCopy
                 try {
                     $key = Join-Path $f.Parent 'test-age.txt'
-                    $recipient = ((age-keygen -o $key 2>&1 | Out-String) -split '\s+' | Where-Object { $_ -like 'age1*' } | Select-Object -First 1)
+                    # age 1.4 crée par défaut une clé post-quantique ; une version plus ancienne ne connaît pas -pq.
+                    $made = age-keygen -pq=false -o $key 2>&1 | Out-String
+                    if ($LASTEXITCODE -ne 0) { $made = age-keygen -o $key 2>&1 | Out-String }
+                    $recipient = ($made -split '\s+' | Where-Object { $_ -like 'age1*' } | Select-Object -First 1)
                     $dir = Join-Path $f.Parent 'homelab' 'secrets' 'dev'
                     New-Item -ItemType Directory -Force $dir | Out-Null
                     $file = Join-Path $dir 'demo.sops.yaml'
@@ -1788,6 +1795,89 @@ Describe 'pre-commit (gitleaks)' {
 }
 }
 
+Describe 'version du harness' {
+    BeforeAll {
+        # Un dépôt source local, tagué v0.2.0 puis v0.3.0, et une copie du projet qui s'en réclame.
+        $script:VersionDir = Join-Path ([IO.Path]::GetTempPath()) "harness-version-$([guid]::NewGuid())"
+        $script:VersionSource = Join-Path $script:VersionDir 'source'
+        $script:VersionCopy = Join-Path $script:VersionDir 'project'
+        New-Item -ItemType Directory -Force $script:VersionSource, $script:VersionCopy | Out-Null
+        git -C $script:VersionSource init -q -b main
+        git -C $script:VersionSource commit -q --allow-empty -m 'chore: init'
+        git -C $script:VersionSource tag v0.2.0
+        git -C $script:VersionSource tag v0.3.0
+        foreach ($item in '.harness', '.claude', 'CLAUDE.md') { Copy-Item (Join-Path $script:Root $item) $script:VersionCopy -Recurse }
+        git -C $script:VersionCopy init -q -b main
+    }
+    AfterAll {
+        Remove-Item $script:VersionDir -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem (Join-Path ([IO.Path]::GetTempPath()) 'claude-harness') -Filter "latest-version-*$(Split-Path $script:VersionDir -Leaf)*" -ErrorAction SilentlyContinue | Remove-Item
+    }
+
+    It 'le doctor et session-info disent la même chose de <Commit>' -ForEach @(
+        @{ Commit = 'v0.2.0'; Doctor = 'WARN\s+v0\.2\.0, dernière version : v0\.3\.0'; Notice = $true }
+        @{ Commit = 'v0.2.0-5-gabc1234'; Doctor = 'WARN\s+v0\.2\.0-5-gabc1234, dernière version : v0\.3\.0'; Notice = $true }
+        @{ Commit = 'v0.3.0'; Doctor = 'OK\s+v0\.3\.0 \(à jour\)'; Notice = $false }
+        @{ Commit = 'v0.3.0-19-gabc1234'; Doctor = 'OK\s+v0\.3\.0-19-gabc1234 \(en avance sur v0\.3\.0\)'; Notice = $false }
+        @{ Commit = 'v0.10.0'; Doctor = 'OK\s+v0\.10\.0 \(en avance sur v0\.3\.0\)'; Notice = $false }
+        @{ Commit = 'abc1234'; Doctor = 'OK\s+abc1234 \(version inconnue'; Notice = $false }
+        @{ Commit = 'v0.3.0-rc.1'; Doctor = 'OK\s+v0\.3\.0-rc\.1 \(version inconnue'; Notice = $false }
+    ) {
+        Set-Content (Join-Path $script:VersionCopy '.copier-answers.harness.yml') "_commit: $Commit`n_src_path: $script:VersionSource"
+        $out = Invoke-WithEnv @{ HARNESS_SKIP_PLUGINS = '1' } {
+            pwsh -NoProfile -NonInteractive -File (Join-Path $script:VersionCopy '.harness' 'tools' 'doctor.ps1') *>&1 | Out-String -Width 400
+        }
+        $out | Should -Match "version\s+$Doctor"
+        # Le doctor vient de mettre la dernière version en cache.
+        $start = Invoke-Hook -EventName 'SessionStart' -Data @{ source = 'startup' } -Dispatch (Join-Path $script:VersionCopy '.harness' 'hooks' 'dispatch.ps1')
+        $start.Reason -match 'Une version plus récente du harness existe \(v0\.3\.0\)' | Should -Be $Notice
+    }
+    It 'le doctor nomme <File> absent au lieu de planter' -ForEach @(
+        @{ File = '.harness/hooks/HarnessVersion.psm1' }, @{ File = '.harness/tools/write-manifest.ps1' }
+    ) {
+        $path = Join-Path $script:VersionCopy $File
+        Move-Item $path "$path.off"
+        try {
+            $out = Invoke-WithEnv @{ HARNESS_SKIP_PLUGINS = '1' } {
+                pwsh -NoProfile -NonInteractive -File (Join-Path $script:VersionCopy '.harness' 'tools' 'doctor.ps1') -Offline *>&1 | Out-String -Width 400
+            }
+        }
+        finally { Move-Item "$path.off" $path }
+        $out | Should -Match "FAIL\s+$([regex]::Escape($File)) absent"
+        $out | Should -Match 'subagents\s+OK'
+    }
+    It 'un cache par source : le banc d''essai d''un dépôt local ne trompe pas les autres projets' {
+        Import-Module (Join-Path $script:Root '.harness' 'hooks' 'HarnessVersion.psm1') -Force
+        Get-LatestVersionCache 'gh:owner/harness' | Should -Not -Be (Get-LatestVersionCache $script:VersionSource)
+        Split-Path (Get-LatestVersionCache 'gh:owner/harness') -Leaf | Should -Be 'latest-version-gh%3Aowner%2Fharness.json'
+    }
+}
+
+Describe 'doctor : imports d''AGENTS.md' {
+    It '<Label>' -ForEach @(
+        @{ Label = 'conventions importées'; Text = '@.harness/conventions/core.md'; Expected = 'OK\s+\d+ fichiers importés' }
+        @{ Label = 'ancien chemin, sans migration'; Text = '@.harness/agents/core.md'; Expected = 'FAIL\s+import d''un fichier absent : \.harness/agents/core\.md \(dans AGENTS\.md\)' }
+        @{ Label = 'fichier disparu, au deuxième étage'; Text = '@.harness/conventions/core.md'; Remove = '.harness/conventions/conventions.md'; Expected = 'FAIL\s+import d''un fichier absent : \.harness/conventions/conventions\.md \(dans \.harness/conventions/core\.md\)' }
+        @{ Label = 'AGENTS.md de zéro octet'; Text = ''; Expected = 'FAIL\s+AGENTS\.md n''importe pas les conventions' }
+        @{ Label = 'fichier importé de zéro octet'; Text = '@.harness/conventions/core.md'; Empty = '.harness/conventions/conventions.md'; Expected = 'OK\s+\d+ fichiers importés' }
+        @{ Label = 'fichier absent qui n''est pas du Markdown'; Text = "@.harness/conventions/core.md`n@.harness/regles.txt"; Expected = 'FAIL\s+import d''un fichier absent : \.harness/regles\.txt \(dans AGENTS\.md\)' }
+        @{ Label = 'import d''un dossier'; Text = "@.harness/conventions/core.md`n@.harness/conventions"; Expected = 'FAIL\s+import d''un fichier absent : \.harness/conventions \(dans AGENTS\.md\)' }
+        @{ Label = 'aucun import'; Text = 'Règles du projet.'; Expected = 'FAIL\s+AGENTS\.md n''importe pas les conventions' }
+    ) {
+        $copy = Join-Path $TestDrive "imports-$([guid]::NewGuid())"
+        New-Item -ItemType Directory $copy | Out-Null
+        foreach ($item in '.harness', '.claude', 'CLAUDE.md', '.copier-answers.harness.yml') { Copy-Item (Join-Path $script:Root $item) $copy -Recurse }
+        if ($Remove) { Remove-Item (Join-Path $copy $Remove) }
+        if ($Empty) { [IO.File]::WriteAllText((Join-Path $copy $Empty), '') }
+        [IO.File]::WriteAllText((Join-Path $copy 'AGENTS.md'), $(if ($Text) { "# Projet`n`n$Text`n" } else { '' }))
+        $out = Invoke-WithEnv @{ HARNESS_SKIP_PLUGINS = '1' } {
+            pwsh -NoProfile -NonInteractive -File (Join-Path $copy '.harness' 'tools' 'doctor.ps1') -Offline *>&1 | Out-String -Width 400
+        }
+        # Un détail long passe à la ligne dans le tableau.
+        $out -replace '\s+', ' ' | Should -Match "imports\s+$Expected"
+    }
+}
+
 Describe 'doctor -Fix' {
     BeforeAll {
         # Faux claude et codegraph en tête du PATH : -Fix n'installe rien pour de vrai et ne crée aucun index,
@@ -1798,6 +1888,23 @@ Describe 'doctor -Fix' {
         foreach ($tool in 'claude', 'codegraph') {
             Set-Content (Join-Path $script:Fake 'bin' "$tool.ps1") "Add-Content '$($script:Calls)' ('$tool ' + (`$args -join ' '))"
         }
+        # FAKE_CLAUDE : `fail` répond comme un échec de claude, `ok` inscrit le plugin dans le registre.
+        Add-Content (Join-Path $script:Fake 'bin' 'claude.ps1') @'
+if ($env:FAKE_CLAUDE -eq 'offline' -and $args[1] -eq 'marketplace') { 'réseau coupé'; exit 1 }
+if ("$($args[0]) $($args[1])" -ne 'plugin install') { return }
+# Comme le vrai claude, il réécrit settings.json dans une autre mise en forme.
+$settings = Join-Path $PWD '.claude' 'settings.json'
+Set-Content $settings (Get-Content $settings -Raw | ConvertFrom-Json | ConvertTo-Json -Depth 20 -Compress)
+if ($env:FAKE_CLAUDE -eq 'fail') { '{"outcome":"failed","message":"panne simulée"}' }
+if ($env:FAKE_CLAUDE -eq 'ok') {
+    $file = Join-Path $HOME '.claude' 'plugins' 'installed_plugins.json'
+    New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
+    $registry = if (Test-Path $file) { Get-Content $file -Raw | ConvertFrom-Json -AsHashtable } else { @{ plugins = @{} } }
+    $registry.plugins[$args[2]] = @(@{ scope = 'project'; projectPath = "$PWD" })
+    $registry | ConvertTo-Json -Depth 5 | Set-Content $file
+    '{"outcome":"ok"}'
+}
+'@
         # Une copie du projet, avec un fichier du harness modifié et le bloc de .gitignore retiré.
         function New-ProjectCopy {
             $copy = Join-Path $script:Fake "project-$([guid]::NewGuid())"
@@ -1815,6 +1922,13 @@ Describe 'doctor -Fix' {
             $vars = @{ PATH = (Join-Path $script:Fake 'bin') + [IO.Path]::PathSeparator + $env:PATH; HOME = $fakeHome; USERPROFILE = $fakeHome } + $Env
             Remove-Item $script:Calls -ErrorAction SilentlyContinue
             Invoke-WithEnv $vars { pwsh -NoProfile -NonInteractive -File (Join-Path $Project '.harness' 'tools' 'doctor.ps1') -Fix -Offline *>&1 | Out-String }
+        }
+        function Invoke-PostInstall([hashtable] $Env = @{}) {
+            $copy = New-ProjectCopy
+            $fakeHome = Join-Path $script:Fake 'home'
+            $vars = @{ PATH = (Join-Path $script:Fake 'bin') + [IO.Path]::PathSeparator + $env:PATH; HOME = $fakeHome; USERPROFILE = $fakeHome; HARNESS_SKIP_PLUGINS = $null } + $Env
+            Remove-Item $script:Calls -ErrorAction SilentlyContinue
+            Invoke-WithEnv $vars { pwsh -NoProfile -NonInteractive -File (Join-Path $copy '.harness' 'tools' 'post-install.ps1') -SkipManifest *>&1 | Out-String }
         }
         function Get-Calls { if (Test-Path $script:Calls) { Get-Content $script:Calls } else { @() } }
 
@@ -1842,9 +1956,78 @@ Describe 'doctor -Fix' {
     It 'respecte HARNESS_SKIP_PLUGINS : aucun plugin installé' {
         $script:SkipCalls | Where-Object { $_ -match '^claude plugin install' } | Should -BeNullOrEmpty
     }
+    It 'signale un réglage local qui coupe les garde-fous : <json>' -ForEach @(
+        @{ json = '{ "env": { "HARNESS_DISABLED_HOOKS": "git-guard" } }'; name = 'HARNESS_DISABLED_HOOKS' }
+        @{ json = '{ "env": { "HARNESS_HOOK_PROFILE": "minimal" } }'; name = 'HARNESS_HOOK_PROFILE' }
+        @{ json = '{ "disableAllHooks": true }'; name = 'disableAllHooks' }
+    ) {
+        $copy = New-ProjectCopy
+        Set-Content (Join-Path $copy '.claude' 'settings.local.json') $json
+        Invoke-DoctorFix $copy @{ HARNESS_SKIP_PLUGINS = '1' } | Should -Match "garde-fous\s+WARN\s+$name"
+    }
+    It 'ne signale pas un réglage local sans effet sur les garde-fous' {
+        $copy = New-ProjectCopy
+        Set-Content (Join-Path $copy '.claude' 'settings.local.json') '{ "permissions": { "allow": ["Bash(ls)"] } }'
+        Invoke-DoctorFix $copy @{ HARNESS_SKIP_PLUGINS = '1' } | Should -Match 'garde-fous\s+OK'
+    }
     It 'installe les plugins manquants sans HARNESS_SKIP_PLUGINS (le faux claude est bien appelé)' {
         Invoke-DoctorFix (New-ProjectCopy) @{ HARNESS_SKIP_PLUGINS = $null } | Out-Null
         Get-Calls | Where-Object { $_ -match '^claude plugin install \S+ --scope project' } | Should -Not -BeNullOrEmpty
+    }
+    It 'ajoute la marketplace déclarée avant d''installer : un poste neuf ne la connaît pas' {
+        Invoke-DoctorFix (New-ProjectCopy) @{ HARNESS_SKIP_PLUGINS = $null } | Out-Null
+        $calls = @(Get-Calls)
+        $add = [Array]::IndexOf($calls, 'claude plugin marketplace add DietrichGebert/ponytail --scope project')
+        $install = $calls.IndexOf(@($calls | Where-Object { $_ -like 'claude plugin install ponytail@ponytail *' })[0])
+        $add | Should -BeGreaterOrEqual 0
+        $install | Should -BeGreaterThan $add
+    }
+    It 'relit le registre : un plugin dont l''installation échoue reste un échec, avec sa raison' {
+        $out = Invoke-DoctorFix (New-ProjectCopy) @{ HARNESS_SKIP_PLUGINS = $null; FAKE_CLAUDE = 'fail' }
+        $out | Should -Match 'plugins\s+FAIL'
+        $out | Should -Match 'panne simulée'
+    }
+    It 'donne la raison quand l''ajout d''une marketplace échoue' {
+        Invoke-DoctorFix (New-ProjectCopy) @{ HARNESS_SKIP_PLUGINS = $null; FAKE_CLAUDE = 'offline' } | Should -Match 'réseau coupé'
+    }
+    It 'post-install ajoute aussi les marketplaces avant d''installer' {
+        Invoke-PostInstall | Out-Null
+        $calls = @(Get-Calls)
+        $add = [Array]::IndexOf($calls, 'claude plugin marketplace add DietrichGebert/ponytail --scope project')
+        $install = $calls.IndexOf(@($calls | Where-Object { $_ -like 'claude plugin install ponytail@ponytail *' })[0])
+        $add | Should -BeGreaterOrEqual 0
+        $install | Should -BeGreaterThan $add
+    }
+    It 'post-install donne la raison quand l''ajout d''une marketplace échoue' {
+        Invoke-PostInstall @{ FAKE_CLAUDE = 'offline' } | Should -Match 'marketplace DietrichGebert/ponytail : échec \(réseau coupé\)'
+    }
+    It 'ne répète pas une raison commune à plusieurs marketplaces' {
+        $out = Invoke-DoctorFix (New-ProjectCopy) @{ HARNESS_SKIP_PLUGINS = $null; FAKE_CLAUDE = 'offline' }
+        ([regex]::Matches($out, 'réseau coupé')).Count | Should -Be 1
+    }
+    It 'chaque plugin activé vient d''une marketplace déclarée : sinon un poste neuf ne peut pas l''installer' {
+        $settings = Get-Content (Join-Path $script:Root '.claude' 'settings.json') -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($plugin in $settings.enabledPlugins.Keys) {
+            $settings.extraKnownMarketplaces.Keys | Should -Contain ($plugin -split '@')[-1] -Because "$plugin doit citer une marketplace déclarée"
+        }
+    }
+    It 'garde la mise en forme de settings.json, que claude réécrit : <Name>' -ForEach @(
+        @{ Name = 'doctor -Fix'; Tool = 'doctor.ps1'; Arguments = '-Fix', '-Offline' }
+        @{ Name = 'post-install'; Tool = 'post-install.ps1'; Arguments = , '-SkipManifest' }
+    ) {
+        $copy = New-ProjectCopy
+        $settings = Join-Path $copy '.claude' 'settings.json'
+        $before = (Get-FileHash $settings).Hash
+        $fakeHome = Join-Path $script:Fake 'home'
+        Remove-Item (Join-Path $fakeHome '.claude') -Recurse -ErrorAction SilentlyContinue
+        Remove-Item $script:Calls -ErrorAction SilentlyContinue
+        $vars = @{ PATH = (Join-Path $script:Fake 'bin') + [IO.Path]::PathSeparator + $env:PATH; HOME = $fakeHome; USERPROFILE = $fakeHome; HARNESS_SKIP_PLUGINS = $null }
+        Invoke-WithEnv $vars { pwsh -NoProfile -NonInteractive -File (Join-Path $copy '.harness' 'tools' $Tool) @Arguments *>&1 | Out-Null }
+        Get-Calls | Where-Object { $_ -like 'claude plugin install *' } | Should -Not -BeNullOrEmpty
+        (Get-FileHash $settings).Hash | Should -Be $before
+    }
+    It 'signale OK quand les plugins sont bien installés' {
+        Invoke-DoctorFix (New-ProjectCopy) @{ HARNESS_SKIP_PLUGINS = $null; FAKE_CLAUDE = 'ok' } | Should -Match 'plugins\s+OK'
     }
 }
 
@@ -1858,7 +2041,7 @@ Describe 'outils du harness : aide lisible par Get-Help' {
 
 Describe 'modules installés' {
     It 'les conventions du module <name> sont importées par core.md' -AllowNullOrEmptyForEach -ForEach @(Get-ChildItem (Join-Path $PSScriptRoot '..' 'modules') -Directory -ErrorAction SilentlyContinue | ForEach-Object { @{ name = $_.Name } }) {
-        Get-Content (Join-Path $PSScriptRoot '..' 'agents' 'core.md') -Raw | Should -Match ([regex]::Escape("@../modules/$name/conventions.md"))
+        Get-Content (Join-Path $PSScriptRoot '..' 'conventions' 'core.md') -Raw | Should -Match ([regex]::Escape("@../modules/$name/conventions.md"))
     }
 }
 

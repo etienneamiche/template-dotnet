@@ -21,7 +21,7 @@ Le brief donne la portée. Elle fixe ce que tu lis et exécutes, pas ton exigenc
 
 ## Méthode
 
-1. **Comprendre l'intention** : `gh pr view <n>` (description), l'issue liée (`gh issue view <i>`) et ses critères d'acceptation, `AGENTS.md`, `ARCHITECTURE.md`, et les conventions des modules (`.harness/agents/`, `.harness/modules/*/conventions.md`).
+1. **Comprendre l'intention** : `gh pr view <n>` (description), l'issue liée (`gh issue view <i>`) et ses critères d'acceptation, `AGENTS.md`, `ARCHITECTURE.md`, et les conventions des modules (`.harness/conventions/`, `.harness/modules/*/conventions.md`).
 2. **Lire le diff entier** : `gh pr diff <n>`. S'il existe une revue précédente, lis d'abord le diff de suivi et vérifie ses constats (*Portée*, étapes 1 et 2 du suivi). Un passage de suivi suit la section *Portée* à la place de cette *Méthode*.
 3. **Lire autour du diff** : appelants, tests existants, contrats touchés (codegraph d'abord si `.codegraph/` existe). Un changement juste localement peut casser un appelant.
 4. **Exécuter, pas seulement lire**, si la copie locale est sur le commit revu : les tests du projet, le lint, le doctor (`pwsh -NoProfile -File .harness/tools/doctor.ps1`), et tout essai ciblé qui confirme ou infirme un doute (appeler la fonction, rejouer le cas limite, soumettre une commande au vrai hook). Note ce que tu as lancé et le résultat : la section *Méthode* du commentaire le rapporte.

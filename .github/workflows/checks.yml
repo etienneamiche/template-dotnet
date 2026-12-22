@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   checks:
-    uses: etienneamiche/harness/.github/workflows/check-repo.yml@v0.7.1
+    uses: etienneamiche/harness/.github/workflows/check-repo.yml@v0.8.0
     # Plafond du workflow réutilisable : seul le job qui pose le résultat sur la PR écrit un statut.
     permissions:
       contents: read
