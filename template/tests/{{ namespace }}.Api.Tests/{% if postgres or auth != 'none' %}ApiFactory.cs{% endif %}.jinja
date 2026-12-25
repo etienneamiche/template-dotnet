@@ -25,9 +25,10 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     public HttpClient CreateClientAs(params string[] roles)
     {
         var client = CreateClient();
-        client.DefaultRequestHeaders.Add("X-authentik-uid", "test-user");
-        client.DefaultRequestHeaders.Add("X-authentik-name", "Test User");
-        client.DefaultRequestHeaders.Add("X-authentik-groups", string.Join('|', roles.Select(role => $"{{ project_name }}-{role}")));
+        client.DefaultRequestHeaders.Add("Remote-User", "test-user");
+        client.DefaultRequestHeaders.Add("Remote-Name", "Test User");
+        client.DefaultRequestHeaders.Add("Remote-Email", "test-user@example.com");
+        client.DefaultRequestHeaders.Add("Remote-Groups", string.Join(',', roles.Select(role => $"{{ project_name }}-{role}")));
         return client;
     }
 
