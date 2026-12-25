@@ -73,5 +73,5 @@ auth:
     - forward-auth
     - oidc
   default: none
-  # Le nom de l'app préfixe ses groupes Authentik : MarbleStudio.Hosting refuse un tiret final ou doublé.
+  # Le nom de l'app préfixe ses groupes Authelia : MarbleStudio.Hosting refuse un tiret final ou doublé.
   validator: "{% if auth != 'none' and not (project_name | regex_search('^[a-z0-9]+(-[a-z0-9]+)*$')) %}Avec auth, le nom de l'app n'a ni tiret final ni tirets doublés.{% endif %}"

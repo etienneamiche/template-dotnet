@@ -12,7 +12,7 @@
   that the answers linking the back to the front and to its database are recorded, so that a change of
   compose.yaml reaches an app with a database updated without --data; and that each value of these
   questions that is not implemented yet, a port out of range, and an app name that cannot prefix the
-  Authentik groups with auth, are refused. The auth scenario runs the same checks with each value of auth, as the
+  Authelia groups with auth, are refused. The auth scenario runs the same checks with each value of auth, as the
   fictitious user of the Local environment. The postgres scenario, with and without auth, generates a project with postgres=true and runs it against a real
   local Postgres (Docker), through scripts/db.ps1 of the harness: migrations, tests on the test
   database, the shipped EF code equal to the scaffold, and /ready in a real run. The images of the app are

@@ -106,7 +106,7 @@ docker build --file backend/Dockerfile.migrations --tag <app>-migrations backend
 ```
 backend/
 ├── src/<App>.Api/
-│   ├── appsettings.json                   le mode et le nom de l'app, préfixe de ses groupes Authentik
+│   ├── appsettings.json                   le mode et le nom de l'app, préfixe de ses groupes Authelia
 │   ├── appsettings.Local.json             l'utilisateur et l'annuaire fictifs du poste
 │   └── Shared/
 │       ├── Permissions.cs                 les permissions de l'app, et les rôles qui les accordent
@@ -117,11 +117,11 @@ backend/
 ```
 
 - **Chaque route exige un utilisateur connecté**, sauf les sondes, OpenAPI et les routes marquées `AllowAnonymous`. L'exemple demande en plus la permission `Contact.Send` (`RequirePermission`) : 403 sans elle.
-- **Le code vérifie des permissions, jamais des rôles.** `Shared/Permissions.cs` les déclare et dit quels rôles les accordent : `admin` et `membre` au départ. Un rôle est le groupe Authentik `<nom de l'app>-<rôle>`. Le nom de l'app ne peut donc avoir ni tiret final ni tirets doublés.
+- **Le code vérifie des permissions, jamais des rôles.** `Shared/Permissions.cs` les déclare et dit quels rôles les accordent : `admin` et `membre` au départ. Un rôle est le groupe Authelia `<nom de l'app>-<rôle>`. Le nom de l'app ne peut donc avoir ni tiret final ni tirets doublés.
 - **`GET /api/me`** donne au front l'utilisateur courant, ses rôles et ses permissions. **`GET /api/users`** cherche un utilisateur à impersonner, avec la permission `Users.Impersonate`.
-- **Les deux valeurs ne diffèrent que par le mode d'`appsettings.json`** et, pour `oidc`, par `AuthenticationExtensions` et son appel dans `Program.cs` : `ForwardAuth` lit les en-têtes d'Authentik posés par Traefik, `Oidc` vérifie un jeton. Avec `oidc`, l'environnement de l'app donne `MarbleStudio__Auth__Authority` et `MarbleStudio__Auth__Audience` ; sans elles, l'API refuse de démarrer. Avec `forward-auth`, les en-têtes ne sont sûrs qu'aux conditions décrites dans le README de `MarbleStudio.Hosting` (NetworkPolicy, et middleware sur chaque route).
-- **Sur le poste**, aucun Authentik : `appsettings.Local.json` connecte un utilisateur fictif, `dev` (`admin`). L'en-tête `X-Impersonate-User: alice` (`membre`) ou `bob` (sans rôle) montre l'API telle qu'un autre la voit. Hors du poste, l'impersonation répond 501 tant que l'app n'enregistre pas d'annuaire (`IUserDirectory`).
-- **Les tests** se connectent par les en-têtes du mode `ForwardAuth`, quel que soit le mode de l'app : un test choisit ses rôles, sans jeton ni Authentik.
+- **Les deux valeurs ne diffèrent que par le mode d'`appsettings.json`** et, pour `oidc`, par `AuthenticationExtensions` et son appel dans `Program.cs` : `ForwardAuth` lit les en-têtes d'Authelia posés par Traefik, `Oidc` vérifie un jeton. Avec `oidc`, l'environnement de l'app donne `MarbleStudio__Auth__Authority` et `MarbleStudio__Auth__Audience` ; sans elles, l'API refuse de démarrer. Ce mode n'a pas encore été essayé avec Authelia, dont le client doit donner des jetons d'accès JWT. Avec `forward-auth`, les en-têtes ne sont sûrs qu'aux conditions décrites dans le README de `MarbleStudio.Hosting` (NetworkPolicy, et middleware sur chaque route).
+- **Sur le poste**, aucun Authelia : `appsettings.Local.json` connecte un utilisateur fictif, `dev` (`admin`). L'en-tête `X-Impersonate-User: alice` (`membre`) ou `bob` (sans rôle) montre l'API telle qu'un autre la voit. Hors du poste, l'impersonation répond 501 tant que l'app n'enregistre pas d'annuaire (`IUserDirectory`).
+- **Les tests** se connectent par les en-têtes du mode `ForwardAuth`, quel que soit le mode de l'app : un test choisit ses rôles, sans jeton ni Authelia.
 - **`auth` se choisit à la création** : `Program.cs` et les `appsettings*.json` ne sont jamais réécrits par une mise à jour. Changer la réponse d'un back existant ne suffit donc pas. Pour passer d'une valeur à l'autre, modifier aussi à la main `MarbleStudio:Auth:Mode` dans `appsettings.json` (`ForwardAuth` ou `Oidc`) et, dans `Program.cs`, l'appel `builder.UseBuildTimeAuthentication()` juste après `AddMarbleStudioDefaults` (à ajouter pour `oidc`, à retirer pour `forward-auth`). Le test `Mode_IsTheOneOfTheAuthAnswer` échoue tant que le mode ne suit pas la réponse : une app restée en `ForwardAuth` sans le middleware de Traefik croirait les en-têtes de n'importe quel client.
 
 La fonctionnalité d'exemple reçoit le message du formulaire de contact de `template-react`, avec les mêmes règles, plus une longueur maximale par champ. Elle montre les trois issues d'une route : le succès (200 et un reçu), l'entrée invalide (400, détail par champ) et le cas prévu (422 : un message qui contient un lien). Un champ absent ou une valeur inconnue (`subject`) est refusé avant le validateur, par la lecture du JSON : 400 aussi, mais sous la clé `$` ou `$.<champ>`, sans le message du validateur. Elle est à remplacer par la première vraie fonctionnalité.
