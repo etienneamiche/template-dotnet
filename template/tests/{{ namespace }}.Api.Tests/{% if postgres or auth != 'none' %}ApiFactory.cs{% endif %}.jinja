@@ -27,6 +27,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         var client = CreateClient();
         client.DefaultRequestHeaders.Add("Remote-User", "test-user");
         client.DefaultRequestHeaders.Add("Remote-Name", "Test User");
+        client.DefaultRequestHeaders.Add("Remote-Email", "test-user@example.com");
         client.DefaultRequestHeaders.Add("Remote-Groups", string.Join(',', roles.Select(role => $"{{ project_name }}-{role}")));
         return client;
     }
