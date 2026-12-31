@@ -2,6 +2,21 @@
 
 Ce fichier est géré par le harness : il est remplacé à chaque mise à jour. Les spécificités du projet vont dans `AGENTS.md`.
 
+## Travailler avec l'utilisateur
+
+- **Répondre en français**, court, en disant franchement ce qui a cassé ou n'a pas été vérifié.
+- **Faire valider avant d'agir** : proposer un plan, attendre l'accord, puis aller au bout du lot accepté. Regrouper les questions et les accords. Un skill peut prévoir une exception ; pour un subagent, son brief vaut accord.
+- **Demander l'accord avant tout geste visible au-dehors** : créer un dépôt, fusionner, publier une version, déployer, supprimer une branche. Un accord vaut pour ce qu'il nomme, pas pour la suite.
+- **Ne jamais fusionner une PR du dépôt `homelab`**, l'infra commune à tous les projets : fusionner, c'est déployer. L'utilisateur le fait lui-même.
+- **Petites PR**, une par changement. Les corrections de texte se regroupent, avec une seule revue de suivi.
+- **Des scripts plutôt que des serveurs MCP** (`gh`, `git`, PowerShell 7), sauf codegraph.
+
+## Garder les décisions dans le dépôt
+
+- **La mémoire d'un outil d'agent n'est jamais la seule copie** d'une règle, d'une décision ou d'un travail à faire : un autre outil ne la lit pas. Le hook `memory-guard` refuse d'écrire dans celle de Claude Code, sauf `poste-local.md` (pièges et chemins propres au poste) et `MEMORY.md` (son index).
+- **Une règle donnée par l'utilisateur est proposée tout de suite pour sa place** : `AGENTS.md` si elle est propre au projet, le harness (issue `harness-update`) si elle vaut partout, un ADR pour une décision structurante, une issue ou la roadmap pour un travail à faire.
+- Une règle écrite qui contredit une décision plus récente se signale et se corrige. Elle ne s'applique pas en silence.
+
 ## Délégation et modèles
 
 La session principale (Opus) orchestre. Elle confie le travail aux subagents, chacun avec son modèle imposé :
@@ -46,13 +61,23 @@ La session principale (Opus) orchestre. Elle confie le travail aux subagents, ch
 
 ## Documentation
 
+- **La doc décrit l'état actuel**, sans raconter ce qu'il y avait avant.
 - La doc du projet vit dans `docs/`, plus `README.md`, `AGENTS.md`, `ARCHITECTURE.md`, `ROADMAP.md` et `CHANGELOG.md` à la racine.
 - Ne pas créer de fichier Markdown de travail ailleurs (`notes.md`, `PLAN.md`…).
 
 ## Le harness lui-même
 
-- Les fichiers du harness (`.harness/`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/agents/`, `.claude/skills/`, `CLAUDE.md`), les configs de lint et de format, la CI, `.gitignore` et `.sops.yaml` sont **protégés** : un agent ne modifie pas les règles qui encadrent son travail.
+- Les fichiers du harness (`.harness/`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/agents/`, `.claude/skills/`, `CLAUDE.md`, `.agents/`, `opencode.json`), les configs de lint et de format, la CI, `.gitignore` et `.sops.yaml` sont **protégés** : un agent ne modifie pas les règles qui encadrent son travail.
 - **Un refus de hook n'est pas un obstacle à contourner.** Lire la raison, adapter l'approche, ou demander à l'utilisateur. Ne jamais tenter la même action par un autre chemin.
 - Un fichier venu d'un template, modifié dans le projet, peut profiter à tous les projets : le proposer à l'utilisateur via `/upstream`.
+
+## Avec un autre outil que Claude Code
+
+Claude Code reste la référence : les subagents et les hooks n'existent que là. Dans un autre outil :
+
+- **Lire aussi les fichiers des lignes `@…`** à la fin de ce fichier.
+- **Faire soi-même les étapes confiées aux subagents**, dans le même ordre, en suivant leurs fichiers de `.claude/agents/`.
+- **Les interdits restent valables**, même si rien ne les bloque. Seul le hook Git `pre-commit` joue partout.
+- **Ne jamais rendre de verdict de revue à la place d'`auditor`, ni fusionner** : s'arrêter à la PR ouverte.
 
 @conventions.md
