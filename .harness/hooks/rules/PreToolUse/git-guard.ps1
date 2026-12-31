@@ -401,15 +401,16 @@
             if ($split.Cut -or $visible -notmatch '^[\p{L}\p{N}_ \t\r\n./:@=,+%^~*?\\$|;&<>''"-]*$' -or $visible -match '\r(?!\n)' -or
                 ($visible -replace '&&|>&\d|&>').Contains('&')) { return $false }
             $literals = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $nullSink = if ($pwsh) { '/dev/null|\$null' } else { '/dev/null' }
             foreach ($command in $split.Commands) {
                 # Une redirection vers rien, vers une autre sortie ou vers un fichier de texte est retirée ; une autre fait répondre non.
                 $words = @(for ($k = 0; $k -lt $command.Words.Count; $k++) {
                         $word = $command.Words[$k]
-                        if (-not $word.Parts.Count -and $word.Text -match '^[12*&]?>>?(&[12]|/dev/null|\$null|([a-z]:)?[\w./~-]+\.(md|markdown|txt))$') { continue }
-                        if ($word.Text -match '^[12*&]?>>?$' -and $k + 1 -lt $command.Words.Count) {
+                        if (-not $word.Parts.Count -and $word.Text -match "^[12*&]?>>?(&[12]|$nullSink|([a-z]:)?[\w./~-]+\.(md|markdown|txt))$") { continue }
+                        if (-not $word.Parts.Count -and $word.Text -match '^[12*&]?>>?$' -and $k + 1 -lt $command.Words.Count) {
                             $nextWord = $command.Words[$k + 1]
                             $allowVar = if ($pwsh) { '\$(?!env:(?:TEMP|TMP)[\\/])' } else { '\$' }
-                            if ($nextWord.Text -match '^(/dev/null|\$null)$' -or ($nextWord.Text -match $textFile -and $nextWord.Plain -notmatch $allowVar -and -not @($nextWord.Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count)) { $k++; continue }
+                            if (($nextWord.Text -match "^($nullSink)$" -and -not $nextWord.Parts.Count) -or ($nextWord.Text -match $textFile -and $nextWord.Plain -notmatch $allowVar -and -not @($nextWord.Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count)) { $k++; continue }
                         }
                         $word
                     })
@@ -435,16 +436,18 @@
                 }
                 elseif ($words.Count -eq 1 -and $isLiteral -and $words[0].Lead -match "^$textName=$") { continue }
 
+                if ($words[0].Parts.Count) { return $false }
                 $w = @(foreach ($word in $words) { $word.Text })
                 # Pour un programme de lecture, dont aucune option n'en lance un autre. Une variable y est permise, pas sa propriété.
-                $plain = -not @($words | Where-Object { $_.Plain -notmatch '^(?:[\w./:@=,+%^~*?\\<-]|\$\w+(?::\w+)?(?=[\\/,]|$))*$' }).Count
+                $plain = -not @($words | Where-Object { $_.Plain -notmatch '^(?:[\w./:@=,+%^~*?\\<-]|\$\w+(?::\w+)?(?=[\\/,]|$))*$' -or @($_.Parts | Where-Object { $_.Raw -match '^"?\$' }).Count }).Count
+                $noHidden = -not @($words | Where-Object { @($_.Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count }).Count
                 $known = switch ($w[0]) {
-                    { $_ -in 'cat', 'head', 'tail', 'wc', 'ls', 'grep', 'echo', 'cd', 'pwd', 'Get-Content', 'Get-ChildItem', 'Get-Item', 'Test-Path', 'Select-String', 'Select-Object', 'Measure-Object', 'Out-String', 'Out-Null', 'Set-Location', 'Write-Output', 'Write-Host' } { $plain; break }
-                    { $_ -in 'Set-Content', 'Add-Content', 'Out-File' } { $plain -and (Get-Program $w) -eq 'text-file'; break }
-                    'tee' { $plain -and -not @($w | Select-Object -Skip 1 | Where-Object { $_ -cne '-a' -and ($_ -match '^-' -or $_ -inotmatch $textFile) }).Count; break }
+                    { $_ -in 'cat', 'head', 'tail', 'wc', 'ls', 'grep', 'echo', 'cd', 'pwd', 'Get-Content', 'Get-ChildItem', 'Get-Item', 'Test-Path', 'Select-String', 'Select-Object', 'Measure-Object', 'Out-String', 'Out-Null', 'Set-Location', 'Write-Output', 'Write-Host' } { $plain -and $noHidden; break }
+                    { $_ -in 'Set-Content', 'Add-Content', 'Out-File' } { $plain -and -not @($words | Where-Object { @($_.Parts | Where-Object { $_.Raw -match '^@' }).Count -and -not ($pwsh -and $_.Plain -eq '' -and $_.Parts.Count -eq 1) }).Count -and (Get-Program $w) -eq 'text-file'; break }
+                    'tee' { $plain -and $noHidden -and -not @($w | Select-Object -Skip 1 | Where-Object { $_ -cne '-a' -and ($_ -match '^-' -or $_ -inotmatch $textFile) }).Count; break }
                     # sed n'affiche que des lignes : ses commandes e et w lancent et écrivent.
                     'sed' {
-                        $w.Count -ge 3 -and $w[1] -ceq '-n' -and $words[2].Plain -match $safe -and $w[2] -cmatch '^[\d,$p; ]+$' -and
+                        $w.Count -ge 3 -and $w[1] -ceq '-n' -and -not $words[1].Parts.Count -and $words[2].Plain -match $safe -and -not @($words[2].Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count -and -not (Test-Recut $words[2]) -and $w[2] -cmatch '^[\d,$p; ]+$' -and
                         $null -ne (Read-Argument @($words | Select-Object -Skip 2) '(?!)' '(?!)')
                         break
                     }
@@ -459,7 +462,7 @@
                             'status' { '--|--short|--porcelain|-s|-b', '(?!)' }
                             'commit' { '(?!)', '-m|--message|-F|--file' }
                         }
-                        $flags -and $words[1].Plain -match $safe -and $null -ne (Read-Argument @($words | Select-Object -Skip 1) $flags $values)
+                        $flags -and -not $words[1].Parts.Count -and $null -ne (Read-Argument @($words | Select-Object -Skip 1) $flags $values)
                         break
                     }
                     'gh' {

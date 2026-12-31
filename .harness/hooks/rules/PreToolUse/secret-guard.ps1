@@ -89,11 +89,13 @@ using namespace System.Management.Automation.Language
                             $name = $node.GetCommandName()
                             if ($node.InvocationOperator -ne 'Unknown') { $others++ }
                             elseif ($name -in 'Set-Content', 'Add-Content', 'Out-File') {
+                                $allowedParams = if ($name -eq 'Out-File') { 'FilePath', 'LiteralPath', 'InputObject', 'Encoding', 'Force', 'NoNewline', 'Append' }
+                                    else { 'Path', 'LiteralPath', 'Value', 'Encoding', 'Force', 'NoNewline' }
                                 $paramNames = @($node.CommandElements | Where-Object { $_ -is [CommandParameterAst] } | ForEach-Object ParameterName)
                                 $targetParams = @($paramNames | Where-Object { $_ -in 'Path', 'LiteralPath', 'FilePath' })
-                                $allKnown = -not @($paramNames | Where-Object { $_ -notin 'Path', 'LiteralPath', 'FilePath', 'Value', 'InputObject', 'Encoding', 'Force', 'NoNewline', 'Append' }).Count
+                                $allKnown = -not @($paramNames | Where-Object { $_ -notin $allowedParams }).Count
                                 if ($allKnown -and $targetParams.Count -le 1 -and ([Collections.Generic.HashSet[string]]::new([string[]] $paramNames, [StringComparer]::OrdinalIgnoreCase).Count -eq $paramNames.Count)) {
-                                    $bound = [StaticParameterBinder]::BindCommand($node, $true).BoundParameters
+                                    try { $bound = [StaticParameterBinder]::BindCommand($node, $true).BoundParameters } catch { $bound = @{} }
                                     $target = @(foreach ($p in 'Path', 'LiteralPath', 'FilePath') { if ($bound.ContainsKey($p)) { $bound[$p].Value } })
                                     if ($target.Count -eq 1 -and (& $isCodeFile $target[0])) { $writes++ } else { $others++ }
                                 }
