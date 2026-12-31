@@ -371,7 +371,10 @@
         $safe = '^(?![~@])[\w./:@=,+%^~-]*$'
         # Windows PowerShell redécoupe une chaîne passée à un programme natif si elle contient un " ou finit par un \.
         function Test-Recut($word) {
-            $pwsh -and @($word.Parts | Where-Object { ($_.Raw -replace '^@?["'']|["'']@?$') -match '"|\\$' }).Count
+            $pwsh -and @($word.Parts | Where-Object {
+                    $inner = if ($_.Raw.StartsWith('@')) { $_.Raw -replace '^@["'']\r?\n|(?:\r?\n)?["'']@$' } else { $_.Raw -replace '^["'']|["'']$' }
+                    $inner -match '"|\\\z'
+                }).Count
         }
         # Les mots d'un programme natif : options exactes seulement ($flags et $values sont des motifs). Une valeur est un
         # texte littéral ou, pour un corps de texte, une variable affectée plus haut à une chaîne littérale.
@@ -405,7 +408,8 @@
                         if (-not $word.Parts.Count -and $word.Text -match '^[12*&]?>>?(&[12]|/dev/null|\$null|([a-z]:)?[\w./~-]+\.(md|markdown|txt))$') { continue }
                         if ($word.Text -match '^[12*&]?>>?$' -and $k + 1 -lt $command.Words.Count) {
                             $nextWord = $command.Words[$k + 1]
-                            if ($nextWord.Text -match '^(/dev/null|\$null)$' -or ($nextWord.Text -match $textFile -and $nextWord.Plain -notmatch '\$(?!env:(?:TEMP|TMP)[\\/])' -and -not @($nextWord.Parts | Where-Object { $_.Raw -match '^"?\$' }).Count)) { $k++; continue }
+                            $allowVar = if ($pwsh) { '\$(?!env:(?:TEMP|TMP)[\\/])' } else { '\$' }
+                            if ($nextWord.Text -match '^(/dev/null|\$null)$' -or ($nextWord.Text -match $textFile -and $nextWord.Plain -notmatch $allowVar -and -not @($nextWord.Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count)) { $k++; continue }
                         }
                         $word
                     })
@@ -445,7 +449,7 @@
                         break
                     }
                     'git' {
-                        while ($words.Count -gt 3 -and $words[1].Text -ceq '-C' -and $words[1].Plain -match $safe -and -not (Test-Recut $words[1]) -and $words[2].Plain -match '^[\w./:\\-]*$' -and -not @($words[2].Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count -and -not (Test-Recut $words[2])) { $words = @($words[0]) + @($words | Select-Object -Skip 3) }
+                        while ($words.Count -gt 3 -and $words[1].Text -ceq '-C' -and $words[1].Plain -match $safe -and -not @($words[1].Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count -and -not (Test-Recut $words[1]) -and $words[2].Plain -match '^[\w./:\\-]*$' -and -not @($words[2].Parts | Where-Object { $_.Raw -match '^(@|"?\$)' }).Count -and -not (Test-Recut $words[2])) { $words = @($words[0]) + @($words | Select-Object -Skip 3) }
                         if ($words.Count -lt 2) { $false; break }
                         $show = '--|--stat|--shortstat|--numstat|--name-only|--name-status|--no-color|-p|--patch|-U\d+|--unified=\d+'
                         $flags, $values = switch -CaseSensitive ($words[1].Text) {

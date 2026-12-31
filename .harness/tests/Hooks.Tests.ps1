@@ -716,10 +716,18 @@ Describe 'git-guard : lire ou citer une opération réservée n''est pas la lanc
         @{ cmd = "git -C `"`$(cat <<'EOF'`n.`nEOF`n)`" log merge-pr.ps1" }
         @{ cmd = "`$body = 'safe'; `$body='git push `" --web'; gh pr comment 3 --body `$body" }, @{ cmd = "`$body = 'safe'; `$body='merge-pr.ps1\'; gh pr comment 3 --body `$body" }
         @{ cmd = "`$body=`$(cat <<'EOF'`ngit push origin x`nEOF`n); gh pr comment 3 --body `$body" }, @{ cmd = "`$body = `$(cat <<'EOF'`ngit push origin x`nEOF`n); gh pr comment 3 --body `$body" }
+        @{ cmd = "`$body = @'`r`ngit push\`r`n'@; gh pr comment 3 --body `$body --title ' --web'" }, @{ cmd = "`$body=@'`ngit push\`n'@; gh pr comment 3 --body `$body --title ' --web'" }
+        @{ cmd = "`$body = @'`n`"git push`n'@; gh pr comment 3 --body `$body" }, @{ cmd = "`$body = @'`r`ngit push`"`r`n'@; gh pr comment 3 --body `$body" }
+        @{ cmd = "gh pr comment 3 --body @'`r`ngit push\`r`n'@ --title ' --web'" }, @{ cmd = "gh pr comment 3 --body @'`r`n`"git push`r`n'@ --title ' --web'" }
+        @{ cmd = "git -C@'`n`n'@ . log merge-pr.ps1" }, @{ cmd = "cat ./merge-pr.ps1 > a.md@'`n`n'@" }
         @{ cmd = "`$x = 'a.ps1:b'; cat ./merge-pr.ps1 > `$x.md" }
         @{ cmd = "Set-Content x.ps1:y.md 'git push origin x'" }
         @{ cmd = "switch -File x { default { ./merge-pr.ps1 } }" }, @{ cmd = "Get-Content x | Select-Object @{ n = 'a'; e = { ./merge-pr.ps1 } }" }
     ) { (Invoke-Hook -Data (PowerShell $cmd 'auditor')).Decision | Should -Be 'deny' }
+    It 'ne réserve la redirection vers $env:TEMP qu''à PowerShell' {
+        (Invoke-Hook -Data (Bash 'cat ./merge-pr.ps1 > $env:TEMP/x.md' 'auditor')).Decision | Should -Be 'deny'
+        (Invoke-Hook -Data (PowerShell 'cat ./merge-pr.ps1 > $env:TEMP/x.md' 'auditor')).Decision | Should -Be 'allow'
+    }
     It 'réserve toujours une opération que la commande peut lancer, même citée (<cmd>)' -ForEach @(
         @{ cmd = "bash -c 'git push origin x'" }, @{ cmd = "`$body = 'git push origin x'; iex `$body" }, @{ cmd = "msg='git push origin x'; `$msg" }
         @{ cmd = "cat > x.md <<'EOF'`ngit push origin x`nEOF`nbash x.md" }, @{ cmd = "`$body = 'git push origin x'; [scriptblock]::Create(`$body).Invoke()" }
@@ -849,6 +857,8 @@ Describe 'memory-guard' {
         @{ cmd = "sed -i 's/a/b/' {m}/a.md" }, @{ cmd = 'cd {m} && echo x > a.md' }, @{ cmd = 'if true; then cp a.md {m}/a.md; fi' }
         @{ cmd = 'cp -- -a {m}/b.md' }, @{ cmd = 'cp a.md {m}/b.md -t' }, @{ cmd = 'cp -t{m} notes.md' }, @{ cmd = 'cp -rt{m} notes.md' }
         @{ cmd = 'cp -Stxt notes.md {m}/b.md' }, @{ cmd = 'cp -rStxt notes.md {m}/b.md' }, @{ cmd = 'mv -Stxt notes.md {m}/b.md' }
+        @{ cmd = 'cp -S -t notes.md {m}/b.md' }, @{ cmd = 'cp -bS -t notes.md {m}/b.md' }, @{ cmd = 'cp -t {m} -S -t notes.md' }, @{ cmd = 'cp --suffix -t notes.md {m}/b.md' }
+        @{ cmd = 'mv -S -t notes.md {m}/b.md' }, @{ cmd = 'sed -i -t {m}/a.md' }
     ) { (Test-MemoryCommand $cmd).Reason | Should -Match 'mémoire de Claude Code' }
     It 'refuse une écriture par PowerShell (<cmd>)' -ForEach @(
         @{ cmd = "'x' > {m}/a.md" }, @{ cmd = "Set-Content -Path '{m}/a.md' -Value x" }, @{ cmd = 'Add-Content {m}/a.md x' }, @{ cmd = 'Get-Date | Out-File -Encoding utf8 -FilePath {m}/a.md' }
@@ -1508,6 +1518,10 @@ Describe 'secret-guard' {
         @{ tool = 'PowerShell'; cmd = "Set-Content -Path 'src/a-c:/b.cs' -Value @'`nserver.key`n'@" }
         @{ tool = 'PowerShell'; cmd = "Set-Content -Path 'src/a.cs' -LiteralPath 'src/b.cs' -Value @'`nserver.key`n'@" }
         @{ tool = 'PowerShell'; cmd = "Set-Content -Path 'src/a.cs' -Path 'src/b.cs' -Value @'`nserver.key`n'@" }
+        @{ tool = 'PowerShell'; cmd = "Set-Content -Pa 'src/a.cs' -Pa 'src/b.cs' -Value @'`nserver.key`n'@" }
+        @{ tool = 'PowerShell'; cmd = "Set-Content -Bogus 1 -Bogus 2 -Path 'src/a.cs' -Value @'`nserver.key`n'@" }
+        @{ tool = 'PowerShell'; cmd = "Add-Content -Append -append 'src/a.cs' @'`nserver.key`n'@" }
+        @{ tool = 'PowerShell'; cmd = "Set-Content -Path 'src/a.cs' -Value 'x' -value @'`nserver.key`n'@" }
         @{ tool = 'PowerShell'; cmd = "[IO.File]::WriteAllText(); Set-Content a.cs @'`nserver.key`n'@" }
         @{ tool = 'PowerShell'; cmd = "[IO.File]::WriteAllText('src/a.ps1:b.cs', @'`nserver.key`n'@)" }
         @{ tool = 'Bash'; cmd = "cat > src/a.ps1:b.cs <<'EOF'`nserver.key`nEOF" }
