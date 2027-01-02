@@ -29,6 +29,7 @@
             [regex]::Replace($t, '\s(-R|--repo)(?<=\bgh\b[^;&|\n]*\s(?:-R|--repo))(=|\s+)("[^"]*"|''[^'']*''|\S+)', '')
         }
         $cmd = & $normalize $cmd
+        $pwsh = $ctx.ToolName -eq 'PowerShell'
         $agent = $ctx.AgentType
         $config = $ctx.Config
         $who = if ($agent) { "l'agent '$agent'" } else { 'la session principale' }
@@ -202,7 +203,11 @@
                 elseif ($c -eq '@' -and $i + 2 -lt $n -and ($s[$i + 1] -eq "'" -or $s[$i + 1] -eq '"') -and $s[$i + 2] -match '[\r\n]') {
                     $close = $s.IndexOf("`n'@", $i + 2)
                     $body = if ($s[$i + 1] -eq "'" -and $close -ge 0) { $s.Substring($i + 2, $close - $i - 2) } else { $null }
-                    if ($null -ne $body -and $body -notmatch "'" -and $body -notmatch $smart) { & $cited $s.Substring($i, $close + 3 - $i) ''; $i = $close + 3; continue }
+                    if ($null -ne $body -and $body -notmatch "'" -and $body -notmatch $smart) {
+                        & $cited $s.Substring($i, $close + 3 - $i) ''
+                        if ($pwsh -and $st.Word.Lead -eq '') { $st.Word = $null }
+                        $i = $close + 3; continue
+                    }
                     $rest = $true
                 }
                 elseif ($c -eq '"' -and $head -ceq '"$(' -and ($m = $catHeredoc.Match($s, $i)).Success) { & $cited $m.Value ''; $i += $m.Length; continue }
@@ -210,7 +215,9 @@
                     $close = $s.IndexOf($c, $i + 1)
                     $content = if ($close -gt $i -and $s.IndexOf("`n", $i, $close - $i) -lt 0) { $s.Substring($i + 1, $close - $i - 1) } else { $null }
                     if ($null -ne $content -and $content -notmatch $smart -and ($c -eq "'" -or ($content -notmatch '[$`]' -and $content -notmatch '\\(?![\w./:-])'))) {
-                        & $cited $s.Substring($i, $close + 1 - $i) $content; $i = $close + 1; continue
+                        & $cited $s.Substring($i, $close + 1 - $i) $content
+                        if ($pwsh -and $st.Word.Lead -eq '' -and ($close + 1 -ge $n -or $s[$close + 1] -ne $c)) { $st.Word = $null }
+                        $i = $close + 1; continue
                     }
                     $rest = $true
                 }
@@ -366,7 +373,6 @@
         # Une commande qui ne fait, à coup sûr, que lire, citer ou écrire du texte : rien de ce qu'elle nomme n'y est
         # lancé. Liste fermée : des caractères, des programmes et des options connus. Tout le reste (groupe, bloc,
         # substitution, appel, variable donnée à git, gh ou sed, option abrégée ou échappée…) fait répondre non.
-        $pwsh = $ctx.ToolName -eq 'PowerShell'
         # Ni ~, ni @o : pwsh met à la place d'un tel mot les éléments du tableau $o.
         $safe = '^(?![~@])[\w./:@=,+%^~-]*$'
         # Windows PowerShell redécoupe une chaîne passée à un programme natif si elle contient un " ou finit par un \.
@@ -389,7 +395,7 @@
                 elseif ($option -cmatch "^(?:$values)$") {
                     if (++$k -ge $words.Count) { return }
                     $value = $words[$k]
-                    $literal = $value.Plain -match $safe -and -not @($value.Parts | Where-Object { $_.Raw.StartsWith('$') }).Count -and -not (Test-Recut $value)
+                    $literal = $value.Plain -match $safe -and -not @($value.Parts | Where-Object { if ($pwsh) { $_.Raw -match '^"?\$' } else { $_.Raw.StartsWith('$') } }).Count -and -not (Test-Recut $value)
                     if (-not $literal -and -not ($option -cin '-b', '--body', '-F', '--body-file' -and -not $value.Parts.Count -and $literals.Contains($value.Text))) { return }
                 }
                 elseif ($option -cnotmatch "^(?:$flags)$" -and ($option -cnotmatch '^(--[\w-]+)=' -or $Matches[1] -cnotmatch "^(?:$values)$")) { return }
@@ -402,11 +408,13 @@
                 ($visible -replace '&&|>&\d|&>').Contains('&')) { return $false }
             $literals = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             $nullSink = if ($pwsh) { '/dev/null|\$null' } else { '/dev/null' }
+            $tempPrefix = if ($pwsh) { '([a-z]:|\$env:(?:TEMP|TMP)[\\/])?' } else { '([a-z]:)?' }
+            $pathChars = if ($pwsh) { '[\w./\\~-]+' } else { '[\w./~-]+' }
             foreach ($command in $split.Commands) {
                 # Une redirection vers rien, vers une autre sortie ou vers un fichier de texte est retirée ; une autre fait répondre non.
                 $words = @(for ($k = 0; $k -lt $command.Words.Count; $k++) {
                         $word = $command.Words[$k]
-                        if (-not $word.Parts.Count -and $word.Text -match "^[12*&]?>>?(&[12]|$nullSink|([a-z]:)?[\w./~-]+\.(md|markdown|txt))$") { continue }
+                        if (-not $word.Parts.Count -and $word.Text -match "^[12*&]?>>?(&[12]|$nullSink|$tempPrefix$pathChars\.(md|markdown|txt))$") { continue }
                         if (-not $word.Parts.Count -and $word.Text -match '^[12*&]?>>?$' -and $k + 1 -lt $command.Words.Count) {
                             $nextWord = $command.Words[$k + 1]
                             $allowVar = if ($pwsh) { '\$(?!env:(?:TEMP|TMP)[\\/])' } else { '\$' }
@@ -501,9 +509,18 @@
         # s'auto-approuverait (texte de la commande ou fichier passé par --body-file).
         if ($agent -ne 'auditor' -and $cmd -match '\bgh\b') {
             $text = $cmd
-            if ($cmd -match '\s(--body-file|-F)(=|\s+)("(?<f>[^"]+)"|''(?<f>[^'']+)''|(?<f>\S+))') {
-                $bodyFile = [IO.Path]::GetFullPath($Matches['f'], $ctx.Cwd)
-                if (Test-Path $bodyFile -PathType Leaf) { $text += "`n" + (Get-Content $bodyFile -Raw) }
+            $bfPattern = '(?<=[\s''"@)}])(?:--body-file(?:=|\s+)|-F(?:=|\s+)?)(?:"(?<dq>(?:[^"]|"")+)"|''(?<sq>(?:[^'']|'''')+)''|(?<raw>(?i:\$\{env:(?:TEMP|TMP)\})?[^\s;|&''"(){}]+))'
+            foreach ($m in [regex]::Matches($cmd, $bfPattern)) {
+                $f = if ($m.Groups['dq'].Success) { $m.Groups['dq'].Value.Replace('""', '"') }
+                    elseif ($m.Groups['sq'].Success) { $m.Groups['sq'].Value.Replace("''", "'") }
+                    else { $m.Groups['raw'].Value }
+                if ($pwsh -and $f -match '^\$(?:env:(?<v>TEMP|TMP)|\{env:(?<v>TEMP|TMP)\})(?=[\\/])') {
+                    $base = [Environment]::GetEnvironmentVariable($Matches['v'])
+                    if (-not $base) { $base = [IO.Path]::GetTempPath() }
+                    $f = $f -replace '^\$(?:env:(?:TEMP|TMP)|\{env:(?:TEMP|TMP)\})', ($base.TrimEnd('\', '/').Replace('$', '$$'))
+                }
+                try { $bodyFile = [IO.Path]::GetFullPath($f, $ctx.Cwd) } catch { continue }
+                if (Test-Path -LiteralPath $bodyFile -PathType Leaf) { $text += "`n" + (Get-Content -LiteralPath $bodyFile -Raw) }
             }
             if ($text -match '<!--\s*auditor:') {
                 return @{ Decision = 'deny'; Reason = "seul l'agent auditor écrit le marqueur de revue (<!-- auditor: … -->)." }

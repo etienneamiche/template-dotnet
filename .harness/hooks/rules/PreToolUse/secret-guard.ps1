@@ -40,7 +40,9 @@ using namespace System.Management.Automation.Language
                     $nodes = @(if (-not $errors) { $ast.FindAll({ $true }, $true) })
                     # Une commande connue peut être redéfinie par une fonction ou un alias : aucune propriété n'est alors effacée.
                     $redefined = $cmd -match '\b(function|alias):' -or @($nodes | Where-Object {
-                            $_ -is [FunctionDefinitionAst] -or ($_ -is [CommandAst] -and $_.GetCommandName() -match '(^|\\)((set|new|import)-alias|sal|nal|ipal)$')
+                            $_ -is [FunctionDefinitionAst] -or
+                            ($_ -is [CommandAst] -and ($_.InvocationOperator -ne 'Unknown' -or $_.GetCommandName() -match '(^|\\)((set|new|import)-alias|sal|nal|ipal|iex|invoke-expression|invoke-command|icm)$')) -or
+                            ($_ -is [MemberExpressionAst] -and ($_.Member -isnot [StringConstantExpressionAst] -or $_.Member.Value -match '^(InvokeScript|NewScriptBlock|ExpandString|Create)$'))
                         }).Count
                     foreach ($node in $(if (-not $redefined) { $nodes })) {
                         if ($node -isnot [MemberExpressionAst] -or $node.Member -isnot [StringConstantExpressionAst] -or $node.Member.StringConstantType -ne 'BareWord') { continue }
@@ -63,7 +65,13 @@ using namespace System.Management.Automation.Language
                     # écriture vers un fichier de code, Set-Location ou Join-Path, et chaque variable est simple.
                     $types = 'ScriptBlockAst', 'NamedBlockAst', 'AssignmentStatementAst', 'PipelineAst', 'CommandAst', 'CommandExpressionAst', 'CommandParameterAst',
                         'StringConstantExpressionAst', 'ExpandableStringExpressionAst', 'VariableExpressionAst', 'ParenExpressionAst'
-                    $isCodeFile = { param($target) $target -and $target.Extent.Text -match "^(?!@)(?:[^:]|(?<=^|['`"(])[a-z]:[\\/])*$codeFile[`"']?\)?$" }
+                    $hasStreamColon = { param([string] $v) $v -match '(?<!^[a-zA-Z]):|:(?![\\/])' }
+                    $tainted = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                    $isCodeFile = {
+                        param($target)
+                        $target -and $target.Extent.Text -match "^(?!@)(?:[^:]|(?<=^|['`"(])[a-z]:[\\/])*$codeFile[`"']?\)?$" -and
+                            -not @($target.FindAll({ param($n) $n -is [VariableExpressionAst] -and $tainted.Contains($n.VariablePath.UserPath) }, $true)).Count
+                    }
                     $writes = 0; $others = 0
                     foreach ($node in $nodes) {
                         if ($node -is [InvokeMemberExpressionAst]) {
@@ -78,6 +86,8 @@ using namespace System.Management.Automation.Language
                             $simple = ($right -is [CommandExpressionAst] -and $right.Expression -is [StringConstantExpressionAst]) -or
                                 ($right -is [PipelineAst] -and $right.PipelineElements.Count -eq 1 -and $right.PipelineElements[0] -is [CommandAst] -and $right.PipelineElements[0].GetCommandName() -eq 'Join-Path')
                             if ($node.Operator -ne 'Equals' -or $node.Left -isnot [VariableExpressionAst] -or -not $simple) { $others++ }
+                            elseif ($right -is [CommandExpressionAst] -and (& $hasStreamColon $right.Expression.Value)) { [void] $tainted.Add($node.Left.VariablePath.UserPath) }
+                            elseif ($right -is [PipelineAst] -and @($right.FindAll({ param($n) (($n -is [StringConstantExpressionAst] -or $n -is [ExpandableStringExpressionAst]) -and (& $hasStreamColon $n.Value)) -or ($n -is [VariableExpressionAst] -and $tainted.Contains($n.VariablePath.UserPath)) }, $true)).Count) { [void] $tainted.Add($node.Left.VariablePath.UserPath) }
                         }
                         elseif ($node -is [CommandExpressionAst]) {
                             # Ailleurs, une expression n'est que l'entrée d'une écriture, ou WriteAllText.
@@ -89,13 +99,18 @@ using namespace System.Management.Automation.Language
                             $name = $node.GetCommandName()
                             if ($node.InvocationOperator -ne 'Unknown') { $others++ }
                             elseif ($name -in 'Set-Content', 'Add-Content', 'Out-File') {
-                                $allowedParams = if ($name -eq 'Out-File') { 'FilePath', 'LiteralPath', 'InputObject', 'Encoding', 'Force', 'NoNewline', 'Append' }
+                                $allowedParams = if ($name -eq 'Out-File') { 'FilePath', 'Path', 'LiteralPath', 'InputObject', 'Encoding', 'Force', 'NoNewline', 'Append' }
                                     else { 'Path', 'LiteralPath', 'Value', 'Encoding', 'Force', 'NoNewline' }
                                 $paramNames = @($node.CommandElements | Where-Object { $_ -is [CommandParameterAst] } | ForEach-Object ParameterName)
                                 $targetParams = @($paramNames | Where-Object { $_ -in 'Path', 'LiteralPath', 'FilePath' })
                                 $allKnown = -not @($paramNames | Where-Object { $_ -notin $allowedParams }).Count
                                 if ($allKnown -and $targetParams.Count -le 1 -and ([Collections.Generic.HashSet[string]]::new([string[]] $paramNames, [StringComparer]::OrdinalIgnoreCase).Count -eq $paramNames.Count)) {
-                                    try { $bound = [StaticParameterBinder]::BindCommand($node, $true).BoundParameters } catch { $bound = @{} }
+                                    try {
+                                        $res = [StaticParameterBinder]::BindCommand($node, $true)
+                                        $missing = @($res.BindingExceptions.Values | Where-Object { $_.BindingException.ErrorRecord.FullyQualifiedErrorId -eq 'MissingArgument' }).Count
+                                        $bound = if ($missing) { @{} } else { $res.BoundParameters }
+                                    }
+                                    catch { $bound = @{} }
                                     $target = @(foreach ($p in 'Path', 'LiteralPath', 'FilePath') { if ($bound.ContainsKey($p)) { $bound[$p].Value } })
                                     if ($target.Count -eq 1 -and (& $isCodeFile $target[0])) { $writes++ } else { $others++ }
                                 }
