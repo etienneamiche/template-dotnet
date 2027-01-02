@@ -12,8 +12,8 @@
     Run      = {
         param($ctx)
         function Resolve-Target([string] $path, [string] $base) {
-            $path = $path -replace '\\', '/' -replace '^//[?.]/' -replace '^(~|\$\{?HOME\}?|\$env:(HOME|USERPROFILE))(?=/|$)', $HOME.Replace('$', '$$')
-            if ($env:CLAUDE_CONFIG_DIR) { $path = $path -replace '^\$(\{CLAUDE_CONFIG_DIR\}|(env:)?CLAUDE_CONFIG_DIR)(?=/|$)', $env:CLAUDE_CONFIG_DIR.Replace('$', '$$') }
+            $path = $path -replace '\\', '/' -replace '^//[?.]/' -replace '^(~|\$(?:HOME|\{HOME\}|env:(?:HOME|USERPROFILE)|\{env:(?:HOME|USERPROFILE)\}))(?=/|$)', $HOME.Replace('$', '$$')
+            if ($env:CLAUDE_CONFIG_DIR) { $path = $path -replace '^\$(?:CLAUDE_CONFIG_DIR|\{CLAUDE_CONFIG_DIR\}|env:CLAUDE_CONFIG_DIR|\{env:CLAUDE_CONFIG_DIR\})(?=/|$)', $env:CLAUDE_CONFIG_DIR.Replace('$', '$$') }
             # Git Bash écrit C:\x sous la forme /c/x.
             if ($IsWindows) { $path = $path -replace '^/([a-z])(?=/|$)', '$1:' }
             [IO.Path]::GetFullPath($path, $base)
